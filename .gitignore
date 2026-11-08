@@ -15,6 +15,9 @@ dist-ssr
 # Binary and executables
 *.exe
 ngrok.exe
+*.bat
+*.vbs
+classlink.html
 
 # Secrets and Credentials
 server/gdrive-*.json

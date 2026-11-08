@@ -1042,7 +1042,7 @@ export function App() {
   };
 
   // Quick Member Add / Remove handlers for Teachers inside TeamProfileView
-  const handleRemoveMemberFromTeam = async (studentId: string, teamId: string) => {
+  const handleRemoveMemberFromTeam = async (studentId: string, _teamId?: string) => {
     const student = appState.users.find((u) => u.id === studentId);
     setAppState((prev) => {
       const updatedUsers = prev.users.map((u) => (u.id === studentId ? { ...u, teamId: null } : u));
@@ -4063,7 +4063,6 @@ function StudentsDirectoryView({
   onNavigate,
   onOpenDm,
   isTeacher,
-  onCreateUser,
   onEditUser,
 }: any) {
   const students = appState.users.filter((u: User) => u.role === 'student');

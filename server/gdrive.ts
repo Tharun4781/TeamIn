@@ -66,7 +66,7 @@ export async function getValidAccessToken(): Promise<string | null> {
         grant_type: 'refresh_token'
       })
     });
-    const data = await res.json();
+    const data = (await res.json()) as any;
     if (data.access_token) {
       cachedAccessToken = data.access_token;
       tokenExpiresAt = now + (data.expires_in || 3600) * 1000;
@@ -133,7 +133,7 @@ export async function uploadMediaToGDrive(options: {
     }
   );
 
-  const uploadData = await uploadRes.json();
+  const uploadData = (await uploadRes.json()) as any;
   if (!uploadData.id) {
     throw new Error('Drive API upload failed: ' + JSON.stringify(uploadData));
   }
