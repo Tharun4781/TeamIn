@@ -263,7 +263,7 @@ function saveDb(db: DatabaseSchema) {
 const sseClients = new Set<ServerResponse>();
 
 // Ping all SSE clients every 20s to keep connection open across ngrok & proxies
-setInterval(() => {
+const heartbeatInterval = setInterval(() => {
   for (const client of sseClients) {
     try {
       client.write(': heartbeat\n\n');
@@ -272,6 +272,9 @@ setInterval(() => {
     }
   }
 }, 20000);
+if (heartbeatInterval.unref) {
+  heartbeatInterval.unref();
+}
 
 export function broadcastEvent(type: string, payload: any) {
   const data = JSON.stringify({ type, payload, timestamp: Date.now() });
