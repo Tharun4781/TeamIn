@@ -299,6 +299,102 @@ function compressImage(file: File, maxDim = 1000, quality = 0.75): Promise<strin
   });
 }
 
+// Precise Date & Time formatter for Posts
+function formatPostDateTime(rawDate: string | undefined): { dateTimeFull: string; dateStr: string; timeStr: string; relative: string } {
+  if (!rawDate) return { dateTimeFull: 'Recently', dateStr: 'Recently', timeStr: '', relative: 'Just now' };
+
+  const parsed = new Date(rawDate);
+  if (isNaN(parsed.getTime())) {
+    return { dateTimeFull: rawDate, dateStr: rawDate, timeStr: '', relative: rawDate };
+  }
+
+  const now = new Date();
+  const diffSec = Math.floor((now.getTime() - parsed.getTime()) / 1000);
+  let relative = 'Just now';
+  if (diffSec >= 60 && diffSec < 3600) {
+    relative = `${Math.floor(diffSec / 60)}m ago`;
+  } else if (diffSec >= 3600 && diffSec < 86400) {
+    relative = `${Math.floor(diffSec / 3600)}h ago`;
+  } else if (diffSec >= 86400) {
+    relative = `${Math.floor(diffSec / 86400)}d ago`;
+  }
+
+  const dateStr = parsed.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const timeStr = parsed.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  return { dateTimeFull: `${dateStr} • ${timeStr}`, dateStr, timeStr, relative };
+}
+
+// Resilient Post Merger: Ensures newly uploaded or local posts never disappear when server syncs
+function mergePosts(serverPosts: Post[], localPosts: Post[]): Post[] {
+  const map = new Map<string, Post>();
+  (serverPosts || []).forEach((p) => {
+    if (p && p.id) map.set(p.id, p);
+  });
+  (localPosts || []).forEach((p) => {
+    if (p && p.id && !map.has(p.id)) {
+      map.set(p.id, p);
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => {
+    const timeA = new Date(a.createdAt).getTime() || 0;
+    const timeB = new Date(b.createdAt).getTime() || 0;
+    return timeB - timeA;
+  });
+}
+
+// Resilient Direct Message Merger: Eliminates duplicate message glitches
+function mergeMessages(serverMsgs: DirectMessage[], localMsgs: DirectMessage[]): DirectMessage[] {
+  const map = new Map<string, DirectMessage>();
+  (serverMsgs || []).forEach((m) => {
+    if (m && m.id) map.set(m.id, m);
+  });
+  (localMsgs || []).forEach((m) => {
+    if (!m || !m.id) return;
+    const isDup = Array.from(map.values()).some(
+      (em) =>
+        em.id === m.id ||
+        (String(em.senderId) === String(m.senderId) &&
+          String(em.receiverId) === String(m.receiverId) &&
+          em.content === m.content &&
+          Math.abs(new Date(em.timestamp).getTime() - new Date(m.timestamp).getTime()) < 5000)
+    );
+    if (!isDup) {
+      map.set(m.id, m);
+    }
+  });
+  return purgeExpiredMessages(
+    Array.from(map.values()).sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    )
+  );
+}
+
+// Resilient User Merger: Strict 58 verified students roster + faculty admins
+function mergeUsers(serverUsers: User[], localUsers: User[]): User[] {
+  const map = new Map<string, User>();
+  (localUsers || []).forEach((u) => {
+    if (u && u.username) map.set(u.username.toLowerCase(), u);
+  });
+  (serverUsers || []).forEach((u) => {
+    if (u && u.username) {
+      const key = u.username.toLowerCase();
+      const existing = map.get(key);
+      const canonicalId = (u.role === 'student' && u.roll) ? `u-${u.roll}` : (existing ? existing.id : u.id);
+      map.set(key, { ...existing, ...u, id: canonicalId });
+    }
+  });
+  return Array.from(map.values());
+}
+
 // 30-day automated purge routine
 function purgeExpiredMessages(messages: DirectMessage[]): DirectMessage[] {
   const now = Date.now();
@@ -328,14 +424,16 @@ function loadSavedAppState(): AppState {
       }
     }
 
-    // Always merge all initial users (admin + 58 students) so no accounts are ever lost
+    // Always merge baseline verified users (admin + 58 students) keyed by lowercase username
     const userMap = new Map<string, User>();
     initial.users.forEach((u) => userMap.set(u.username.toLowerCase(), u));
     if (parsed && Array.isArray(parsed.users)) {
       parsed.users.forEach((u: User) => {
         if (u && u.username) {
           const key = u.username.toLowerCase();
-          userMap.set(key, { ...userMap.get(key), ...u });
+          const existing = userMap.get(key);
+          const canonicalId = (u.role === 'student' && u.roll) ? `u-${u.roll}` : (existing ? existing.id : u.id);
+          userMap.set(key, { ...existing, ...u, id: canonicalId });
         }
       });
     }
@@ -440,16 +538,16 @@ async function apiDeletePost(postId: string): Promise<boolean> {
   }
 }
 
-async function apiSendMessage(senderId: string, receiverId: string, content: string): Promise<DirectMessage | null> {
+async function apiSendMessage(message: DirectMessage): Promise<DirectMessage | null> {
   try {
     const res = await fetch('/api/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ senderId, receiverId, content }),
+      body: JSON.stringify(message),
     });
     if (!res.ok) return null;
     const data = await res.json();
-    return data.message || null;
+    return data.message || message;
   } catch {
     return null;
   }
@@ -607,13 +705,8 @@ export function App() {
 
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
     try {
-      return (
-        sessionStorage.getItem(SESSION_KEY) ||
-        localStorage.getItem(SESSION_KEY) ||
-        sessionStorage.getItem('classlink_session') ||
-        localStorage.getItem('classlink_session') ||
-        localStorage.getItem('classlink_ece_session')
-      );
+      // Session-based authentication: strictly sessionStorage
+      return sessionStorage.getItem(SESSION_KEY) || null;
     } catch {
       return null;
     }
@@ -638,6 +731,7 @@ export function App() {
   const [teamToEdit, setTeamToEdit] = useState<Team | null>(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [userToEdit, setUserToEdit] = useState<User | null>(null);
+  const [userModalInitialRole, setUserModalInitialRole] = useState<'student' | 'teacher'>('student');
 
   // Direct Messaging Drawer State
   const [isDmOpen, setIsDmOpen] = useState(false);
@@ -654,12 +748,12 @@ export function App() {
     saveAppStateToStorage(appState);
   }, [appState]);
 
-  // Sync session (sessionStorage takes precedence for independent multi-tab testing)
+  // Strictly session-based persistence (closes on tab/browser close)
   useEffect(() => {
     try {
       if (currentUserId) {
         sessionStorage.setItem(SESSION_KEY, currentUserId);
-        localStorage.setItem(SESSION_KEY, currentUserId);
+        localStorage.removeItem(SESSION_KEY);
       } else {
         sessionStorage.removeItem(SESSION_KEY);
         localStorage.removeItem(SESSION_KEY);
@@ -675,12 +769,12 @@ export function App() {
       if (serverState) {
         setAppState((prev) => ({
           ...prev,
-          users: serverState.users && serverState.users.length > 0 ? serverState.users : prev.users,
+          users: mergeUsers(serverState.users || [], prev.users),
           teams: serverState.teams && serverState.teams.length > 0 ? serverState.teams : prev.teams,
-          posts: Array.isArray(serverState.posts) ? serverState.posts : prev.posts,
+          posts: mergePosts(serverState.posts || [], prev.posts),
           ratings: Array.isArray(serverState.ratings) ? serverState.ratings : prev.ratings,
           comments: Array.isArray(serverState.comments) ? serverState.comments : prev.comments,
-          messages: Array.isArray(serverState.messages) ? serverState.messages : prev.messages,
+          messages: mergeMessages(serverState.messages || [], prev.messages),
           pointsLedger: Array.isArray(serverState.pointsLedger) ? serverState.pointsLedger : prev.pointsLedger,
         }));
       }
@@ -702,11 +796,10 @@ export function App() {
             if (!data || !data.type) return;
 
             if (data.type === 'NEW_POST' && data.payload) {
-              setAppState((prev) => {
-                const exists = prev.posts.some((p) => p.id === data.payload.id);
-                if (exists) return prev;
-                return { ...prev, posts: [data.payload, ...prev.posts] };
-              });
+              setAppState((prev) => ({
+                ...prev,
+                posts: mergePosts([data.payload], prev.posts),
+              }));
             } else if (data.type === 'DELETE_POST' && data.payload?.postId) {
               setAppState((prev) => ({
                 ...prev,
@@ -715,11 +808,10 @@ export function App() {
                 ratings: prev.ratings.filter((r) => r.postId !== data.payload.postId),
               }));
             } else if (data.type === 'NEW_MESSAGE' && data.payload) {
-              setAppState((prev) => {
-                const exists = prev.messages.some((m) => m.id === data.payload.id);
-                if (exists) return prev;
-                return { ...prev, messages: [...prev.messages, data.payload] };
-              });
+              setAppState((prev) => ({
+                ...prev,
+                messages: mergeMessages([data.payload], prev.messages),
+              }));
             } else if (data.type === 'MESSAGES_READ' && data.payload) {
               const { senderId, receiverId } = data.payload;
               setAppState((prev) => ({
@@ -767,11 +859,10 @@ export function App() {
                 teams: prev.teams.map((t) => (t.id === data.payload.id ? { ...t, ...data.payload } : t)),
               }));
             } else if (data.type === 'NEW_USER' && data.payload) {
-              setAppState((prev) => {
-                const exists = prev.users.some((u) => u.id === data.payload.id);
-                if (exists) return prev;
-                return { ...prev, users: [...prev.users, data.payload] };
-              });
+              setAppState((prev) => ({
+                ...prev,
+                users: mergeUsers([data.payload], prev.users),
+              }));
             } else if (data.type === 'UPDATE_USER' && data.payload) {
               setAppState((prev) => ({
                 ...prev,
@@ -800,12 +891,12 @@ export function App() {
         if (serverState) {
           setAppState((prev) => ({
             ...prev,
-            users: serverState.users && serverState.users.length > 0 ? serverState.users : prev.users,
+            users: mergeUsers(serverState.users || [], prev.users),
             teams: serverState.teams && serverState.teams.length > 0 ? serverState.teams : prev.teams,
-            posts: Array.isArray(serverState.posts) ? serverState.posts : prev.posts,
+            posts: mergePosts(serverState.posts || [], prev.posts),
             ratings: Array.isArray(serverState.ratings) ? serverState.ratings : prev.ratings,
             comments: Array.isArray(serverState.comments) ? serverState.comments : prev.comments,
-            messages: Array.isArray(serverState.messages) ? serverState.messages : prev.messages,
+            messages: mergeMessages(serverState.messages || [], prev.messages),
             pointsLedger: Array.isArray(serverState.pointsLedger) ? serverState.pointsLedger : prev.pointsLedger,
           }));
         }
@@ -827,8 +918,8 @@ export function App() {
         const incoming = ev.data.payload;
         setAppState((prev) => ({
           ...prev,
-          posts: Array.isArray(incoming.posts) ? incoming.posts : prev.posts,
-          messages: Array.isArray(incoming.messages) ? incoming.messages : prev.messages,
+          posts: mergePosts(incoming.posts || [], prev.posts),
+          messages: mergeMessages(incoming.messages || [], prev.messages),
           ratings: Array.isArray(incoming.ratings) ? incoming.ratings : prev.ratings,
           comments: Array.isArray(incoming.comments) ? incoming.comments : prev.comments,
           pointsLedger: Array.isArray(incoming.pointsLedger) ? incoming.pointsLedger : prev.pointsLedger,
@@ -846,10 +937,11 @@ export function App() {
         if (serverState) {
           setAppState((prev) => ({
             ...prev,
-            posts: Array.isArray(serverState.posts) ? serverState.posts : prev.posts,
+            users: mergeUsers(serverState.users || [], prev.users),
+            posts: mergePosts(serverState.posts || [], prev.posts),
             ratings: Array.isArray(serverState.ratings) ? serverState.ratings : prev.ratings,
             comments: Array.isArray(serverState.comments) ? serverState.comments : prev.comments,
-            messages: Array.isArray(serverState.messages) ? serverState.messages : prev.messages,
+            messages: mergeMessages(serverState.messages || [], prev.messages),
             pointsLedger: Array.isArray(serverState.pointsLedger) ? serverState.pointsLedger : prev.pointsLedger,
           }));
         }
@@ -901,10 +993,15 @@ export function App() {
   };
 
   const handleLogout = () => {
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.clear();
+      localStorage.removeItem(SESSION_KEY);
+    } catch (e) {}
     setCurrentUserId(null);
     setCurrentView('feed');
     setIsDmOpen(false);
-    showToast('Signed Out', 'Active session terminated.', 'info');
+    showToast('Session Ended', 'Logged out successfully. Safe to close browser tab.', 'info');
   };
 
   const navigateTo = (view: 'feed' | 'teams' | 'students' | 'student-profile' | 'team-profile', id?: string) => {
@@ -1114,9 +1211,11 @@ export function App() {
       });
       showToast('Profile Updated', `Profile details for ${userData.name} updated successfully!`, 'success');
     } else {
-      // Creating brand new profile
+      // Creating brand new profile (Student or Faculty / Admin)
       const newUser: User = {
-        id: (userData.role === 'teacher' ? 'u-admin-' : 'u-') + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
+        id: userData.role === 'student' && (userData.roll || userData.username)
+          ? `u-${(userData.roll || userData.username).trim()}`
+          : (userData.role === 'teacher' ? 'u-admin-' : 'u-') + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
         username: userData.username.trim(),
         password: (userData.password || '123456').trim(),
         name: userData.name.trim(),
@@ -1125,18 +1224,18 @@ export function App() {
         section: userData.section || (userData.role === 'teacher' ? 'Faculty Instructor' : 'Classroom'),
         teamId: userData.teamId || null,
         avatar: `https://api.dicebear.com/7.x/bottts-neutral/svg?seed=${encodeURIComponent(userData.username)}`,
-        bio: userData.bio || (userData.role === 'teacher' ? 'Course Instructor & SuperAdmin' : 'TeamIn Member'),
+        bio: userData.bio || (userData.role === 'teacher' ? 'Faculty Instructor & Course Administrator' : 'TeamIn Member'),
       };
       setAppState((prev) => {
-        const updated = { ...prev, users: [...prev.users, newUser] };
+        const updated = { ...prev, users: mergeUsers([newUser], prev.users) };
         saveAppStateToStorage(updated);
         return updated;
       });
       await apiCreateUser(newUser);
       showToast(
-        userData.role === 'teacher' ? 'Admin Profile Created' : 'Student Profile Created',
-        `Account created for ${newUser.name}.`,
-        'success'
+        userData.role === 'teacher' ? 'Faculty Admin Created!' : 'Student Profile Created',
+        `Account created for ${newUser.name}. Username: ${newUser.username}`,
+        'purple'
       );
     }
     setIsUserModalOpen(false);
@@ -1349,15 +1448,21 @@ export function App() {
               </div>
             )}
 
-            {/* Logout */}
-            <button
-              onClick={handleLogout}
-              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#FB7185] text-black text-xs font-mono font-bold border-2 border-black shadow-[2px_2px_0px_0px_#000000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-1"
-              title="Log Out"
-            >
-              <LogOut className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span className="hidden sm:inline">Log Out</span>
-            </button>
+            {/* Session Indicator & Logout */}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <span className="hidden md:inline-flex items-center gap-1 font-mono text-[10px] font-bold bg-[#A3E635]/20 text-emerald-900 px-2 py-1 border border-emerald-600 rounded-none shadow-[1px_1px_0px_#000]">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse inline-block"></span>
+                <span>Session Active</span>
+              </span>
+              <button
+                onClick={handleLogout}
+                className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#FB7185] hover:bg-rose-500 text-black text-xs font-mono font-bold border-2 border-black shadow-[2px_2px_0px_0px_#000000] hover:translate-x-[1px] hover:translate-y-[1px] active:translate-x-[2px] active:translate-y-[2px] transition-all flex items-center gap-1 cursor-pointer"
+                title="End Session & Log Out"
+              >
+                <LogOut className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span className="hidden sm:inline">Session Logout</span>
+              </button>
+            </div>
 
           </div>
 
@@ -1440,8 +1545,9 @@ export function App() {
             onNavigate={navigateTo}
             onOpenDm={openDmWithUser}
             isTeacher={isTeacher}
-            onCreateUser={() => {
+            onCreateUser={(role?: 'teacher' | 'student') => {
               setUserToEdit(null);
+              setUserModalInitialRole(role || 'student');
               setIsUserModalOpen(true);
             }}
             onEditUser={(user: User) => {
@@ -1487,7 +1593,7 @@ export function App() {
             setAppState((prev) => {
               const updated = {
                 ...prev,
-                posts: [newPost, ...prev.posts],
+                posts: mergePosts([newPost], prev.posts),
               };
               saveAppStateToStorage(updated);
               return updated;
@@ -1545,6 +1651,7 @@ export function App() {
       {isUserModalOpen && (isTeacher || userToEdit?.id === currentUser.id) && (
         <UserProvisioningModal
           initialUser={userToEdit}
+          initialRole={userModalInitialRole}
           teams={appState.teams}
           onClose={() => {
             setIsUserModalOpen(false);
@@ -1585,7 +1692,7 @@ export function App() {
               read: false,
             };
             setAppState((prev) => {
-              const updatedMessages = purgeExpiredMessages([...prev.messages, newMsg]);
+              const updatedMessages = mergeMessages(prev.messages, [newMsg]);
               const updated = {
                 ...prev,
                 messages: updatedMessages,
@@ -1596,7 +1703,7 @@ export function App() {
             // Trigger storage event & custom event for real-time cross-tab updates
             window.dispatchEvent(new Event('storage'));
             window.dispatchEvent(new CustomEvent('teamin_dm_update', { detail: newMsg }));
-            await apiSendMessage(currentUser.id, receiverId, trimmed);
+            await apiSendMessage(newMsg);
           }}
           onMarkAsRead={async (senderId) => {
             setAppState((prev) => {
@@ -2493,8 +2600,17 @@ function PostCardItem({
                 </span>
               )}
             </div>
-            <div className="font-mono text-[10px] text-neutral-500">
-              {post.createdAt} • {author?.section || 'Classroom'}
+            <div className="font-mono text-[10.5px] text-neutral-600 flex items-center gap-1.5 flex-wrap mt-0.5">
+              <span className="font-bold text-black flex items-center gap-1">
+                <Clock className="w-3 h-3 text-neutral-500" />
+                <span>{formatPostDateTime(post.createdAt).dateTimeFull}</span>
+              </span>
+              <span className="text-neutral-400">•</span>
+              <span className="bg-neutral-100 px-1 border border-neutral-300 font-semibold text-neutral-700">
+                {formatPostDateTime(post.createdAt).relative}
+              </span>
+              <span className="text-neutral-400">•</span>
+              <span>{author?.section || 'Classroom'}</span>
             </div>
           </div>
         </div>
@@ -2558,17 +2674,28 @@ function PostCardItem({
               {post.caption}
             </p>
 
-            {/* Media Rendering */}
+            {/* Media Rendering - Zero cropping, natural aspect ratio preserved */}
             {post.mediaUrl && (
-              <div className="my-3 border-2 border-black overflow-hidden bg-neutral-100">
+              <div className="my-3 border-2 border-black overflow-hidden bg-[#0a0a0a]/5 flex items-center justify-center p-1 sm:p-2">
                 {post.mediaType === 'image' && (
-                  <img src={post.mediaUrl} alt={post.title} className="w-full max-h-96 object-cover" />
+                  <img
+                    src={post.mediaUrl}
+                    alt={post.title}
+                    className="max-h-[580px] w-auto max-w-full object-contain mx-auto shadow-xs"
+                    loading="lazy"
+                  />
                 )}
                 {post.mediaType === 'video' && (
-                  <video controls src={post.mediaUrl} className="w-full max-h-96 object-cover bg-black" />
+                  <div className="w-full bg-black flex items-center justify-center">
+                    <video
+                      controls
+                      src={post.mediaUrl}
+                      className="max-h-[580px] w-auto max-w-full object-contain mx-auto"
+                    />
+                  </div>
                 )}
                 {post.mediaType === 'audio' && (
-                  <div className="p-3 bg-[#FAF7EE] flex flex-col gap-1.5">
+                  <div className="p-3 bg-[#FAF7EE] w-full flex flex-col gap-1.5 border border-black">
                     <span className="font-mono text-xs font-bold flex items-center gap-1 text-purple-900">
                       <Mic className="w-4 h-4" /> Live Voice Note / Audio memo:
                     </span>
@@ -2954,34 +3081,32 @@ function PostCreationModal({
     }
   };
 
-  // Device file upload (image / video / audio) directly into 5TB Google Drive
+  // Device file upload (image / video / audio) directly into 5TB Google Drive (Original full resolution, zero compression/cropping)
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsUploading(true);
     try {
-      if (file.type.startsWith('image/')) {
-        const compressedData = await compressImage(file, 1200, 0.8);
-        const gdriveUrl = await apiUploadMedia(compressedData, file.name, file.type);
-        setMediaUrl(gdriveUrl);
-        setMediaType('image');
-      } else {
-        const reader = new FileReader();
-        reader.onloadend = async () => {
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        try {
           const rawData = reader.result as string;
           const gdriveUrl = await apiUploadMedia(rawData, file.name, file.type);
           setMediaUrl(gdriveUrl);
-          if (file.type.startsWith('video/')) setMediaType('video');
+          if (file.type.startsWith('image/')) setMediaType('image');
+          else if (file.type.startsWith('video/')) setMediaType('video');
           else if (file.type.startsWith('audio/')) setMediaType('audio');
+        } catch (err) {
+          console.error('[Post] File upload error:', err);
+        } finally {
           setIsUploading(false);
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
     } catch (err) {
       console.error('[Post] File upload error:', err);
-    } finally {
       setIsUploading(false);
     }
   };
@@ -3046,7 +3171,7 @@ function PostCreationModal({
       mediaType,
       mediaUrl,
       contributions: postType === 'team' ? contributions : [],
-      createdAt: 'Just now',
+      createdAt: new Date().toISOString(),
     };
 
     onSubmit(newPost);
@@ -4064,6 +4189,7 @@ function StudentsDirectoryView({
   onOpenDm,
   isTeacher,
   onEditUser,
+  onCreateUser,
 }: any) {
   const students = appState.users.filter((u: User) => u.role === 'student');
   const teachers = appState.users.filter((u: User) => u.role === 'teacher');
@@ -4096,8 +4222,37 @@ function StudentsDirectoryView({
             >
               Faculty / Admin ({teachers.length})
             </button>
+            <button
+              onClick={() => setFilterRole('all')}
+              className={`px-2 py-0.5 border border-black ${filterRole === 'all' ? 'bg-neutral-200 font-bold' : 'bg-white'}`}
+            >
+              All ({appState.users.length})
+            </button>
           </div>
         </div>
+
+        {isTeacher && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onCreateUser && onCreateUser('teacher')}
+              className="px-3 py-1.5 bg-[#C084FC] hover:bg-[#a855f7] border-2 border-black font-mono text-xs font-black uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_#000] cursor-pointer active:translate-x-[1px] active:translate-y-[1px] transition-all"
+              title="Superadmin: Provision an additional Faculty / Admin account"
+            >
+              <GraduationCap className="w-4 h-4 stroke-[2.5]" />
+              <span>+ Create Admin / Faculty</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreateUser && onCreateUser('student')}
+              className="px-3 py-1.5 bg-[#A3E635] hover:bg-[#86efac] border-2 border-black font-mono text-xs font-black uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_#000] cursor-pointer active:translate-x-[1px] active:translate-y-[1px] transition-all"
+              title="Add a new student to the classroom"
+            >
+              <UserPlus className="w-4 h-4 stroke-[2.5]" />
+              <span>+ Add Student</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
@@ -4454,12 +4609,14 @@ function TeamManagementModal({
 
 function UserProvisioningModal({
   initialUser,
+  initialRole,
   teams,
   onClose,
   onSaveUser,
   currentIsTeacher,
 }: {
   initialUser?: User | null;
+  initialRole?: 'student' | 'teacher';
   teams: Team[];
   onClose: () => void;
   onSaveUser: (userData: {
@@ -4476,16 +4633,19 @@ function UserProvisioningModal({
   currentIsTeacher?: boolean;
 }) {
   const isEditing = Boolean(initialUser?.id);
-  const [role, setRole] = useState<'student' | 'teacher'>(initialUser?.role || 'student');
+  const effectiveRole = initialUser?.role || initialRole || 'student';
+  const [role, setRole] = useState<'student' | 'teacher'>(effectiveRole);
   const [name, setName] = useState(initialUser?.name || '');
   const [username, setUsername] = useState(initialUser?.username || '');
   const [password, setPassword] = useState('');
   const [roll, setRoll] = useState(initialUser?.roll || '');
   const [teamId, setTeamId] = useState<string>(initialUser?.teamId || '');
   const [section, setSection] = useState(
-    initialUser?.section || (initialUser?.role === 'teacher' ? 'Faculty Instructor' : 'Classroom')
+    initialUser?.section || (effectiveRole === 'teacher' ? 'Faculty Instructor' : 'Classroom')
   );
-  const [bio, setBio] = useState(initialUser?.bio || '');
+  const [bio, setBio] = useState(
+    initialUser?.bio || (effectiveRole === 'teacher' ? 'Faculty Instructor & Course Administrator' : '')
+  );
   const [error, setError] = useState('');
 
   const handleRoleChange = (newRole: 'student' | 'teacher') => {
@@ -4527,8 +4687,20 @@ function UserProvisioningModal({
       <div className="bg-white border-3 border-black shadow-[8px_8px_0px_0px_#000] w-full max-w-lg p-5 text-xs font-mono max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center border-b-2 border-black pb-2 mb-3 font-black text-sm uppercase">
           <div className="flex items-center gap-2">
-            {isEditing ? <Edit3 className="w-4 h-4 stroke-[2.5]" /> : <UserPlus className="w-4 h-4 stroke-[2.5]" />}
-            <span>{isEditing ? `Edit Profile: ${initialUser?.name}` : 'Create New Profile'}</span>
+            {isEditing ? (
+              <Edit3 className="w-4 h-4 stroke-[2.5]" />
+            ) : role === 'teacher' ? (
+              <GraduationCap className="w-4 h-4 stroke-[2.5]" />
+            ) : (
+              <UserPlus className="w-4 h-4 stroke-[2.5]" />
+            )}
+            <span>
+              {isEditing
+                ? `Edit Profile: ${initialUser?.name}`
+                : role === 'teacher'
+                ? 'Create New Faculty / Admin'
+                : 'Create New Student Profile'}
+            </span>
           </div>
           <button onClick={onClose} className="p-1 border border-black hover:bg-neutral-100 font-bold">✕</button>
         </div>

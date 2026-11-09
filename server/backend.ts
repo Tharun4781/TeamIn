@@ -293,8 +293,8 @@ function parseJsonBody(req: IncomingMessage): Promise<any> {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
-      // Safety limit: 10MB
-      if (body.length > 10 * 1024 * 1024) {
+      // Safety limit: 50MB
+      if (body.length > 50 * 1024 * 1024) {
         req.destroy();
         resolve({});
       }
@@ -384,10 +384,10 @@ export function classLinkApiPlugin(): Plugin {
             mediaType: body.mediaType || 'none',
             mediaUrl: body.mediaUrl || null,
             contributions: Array.isArray(body.contributions) ? body.contributions : [],
-            createdAt: body.createdAt || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            createdAt: body.createdAt || new Date().toISOString(),
           };
 
-          db.posts = [newPost, ...db.posts];
+          db.posts = [newPost, ...db.posts.filter((p) => p.id !== newPost.id)];
           saveDb(db);
           broadcastEvent('NEW_POST', newPost);
           sendJson(res, 201, { ok: true, post: newPost });
@@ -428,10 +428,21 @@ export function classLinkApiPlugin(): Plugin {
             read: false,
           };
 
-          db.messages = [...db.messages, newMsg];
-          saveDb(db);
-          // Broadcast instantly to all clients
-          broadcastEvent('NEW_MESSAGE', newMsg);
+          const isDup = db.messages.some(
+            (m) =>
+              m.id === newMsg.id ||
+              (String(m.senderId) === newMsg.senderId &&
+                String(m.receiverId) === newMsg.receiverId &&
+                m.content === newMsg.content &&
+                Math.abs(new Date(m.timestamp).getTime() - new Date(newMsg.timestamp).getTime()) < 5000)
+          );
+
+          if (!isDup) {
+            db.messages = [...db.messages, newMsg];
+            saveDb(db);
+            // Broadcast instantly to all clients
+            broadcastEvent('NEW_MESSAGE', newMsg);
+          }
           sendJson(res, 201, { ok: true, message: newMsg });
           return;
         }

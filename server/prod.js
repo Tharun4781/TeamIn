@@ -36,60 +36,60 @@ const ECE_STUDENTS = [
   {"roll": "715526106120", "name": "ROHAN KUMAR K V", "dob": "04092008"},
   {"roll": "715526106121", "name": "ROHITH KUMAR KANNAN", "dob": "02102008"},
   {"roll": "715526106122", "name": "RUBASRI R", "dob": "04092008"},
-  {"roll": "715526106123", "name": "SABITHA T", "dob": "29102008"},
-  {"roll": "715526106124", "name": "SAKTHI B", "dob": "10092008"},
-  {"roll": "715526106125", "name": "SAMPRADHAN K", "dob": "26092008"},
-  {"roll": "715526106126", "name": "SANJAY P S", "dob": "14062008"},
-  {"roll": "715526106127", "name": "SANJAY S (15/09/2008)", "dob": "15092008"},
-  {"roll": "715526106128", "name": "SANJAY S (20/09/2008)", "dob": "20092008"},
-  {"roll": "715526106129", "name": "SANJEEV S", "dob": "28112008"},
-  {"roll": "715526106130", "name": "SARAN K", "dob": "23122008"},
-  {"roll": "715526106131", "name": "SASIKUMAR S", "dob": "19052008"},
-  {"roll": "715526106132", "name": "SEENIVASAN M", "dob": "04042008"},
-  {"roll": "715526106133", "name": "SHARAN BALAJE S", "dob": "18022008"},
-  {"roll": "715526106134", "name": "SHIYAM GANESH V", "dob": "28112008"},
-  {"roll": "715526106135", "name": "SHRI VARSHINI T", "dob": "07062008"},
-  {"roll": "715526106136", "name": "SHRUTHI K V", "dob": "09062008"},
-  {"roll": "715526106137", "name": "SHYAM KESAV V", "dob": "08082008"},
-  {"roll": "715526106138", "name": "SIVA SURYA S", "dob": "02122008"},
-  {"roll": "715526106139", "name": "SNEHA K", "dob": "17062008"},
-  {"roll": "715526106140", "name": "SRI HARI S", "dob": "09112008"},
-  {"roll": "715526106141", "name": "SRI SHANMUGAM P", "dob": "28082008"},
-  {"roll": "715526106142", "name": "SRILEKHA K", "dob": "05102008"},
-  {"roll": "715526106143", "name": "SRIMATHI T", "dob": "08052008"},
-  {"roll": "715526106144", "name": "SRIRAM S", "dob": "11062008"},
-  {"roll": "715526106145", "name": "SUBASH M", "dob": "14062008"},
-  {"roll": "715526106146", "name": "SUBASHCHANDAR P", "dob": "06082008"},
-  {"roll": "715526106147", "name": "SUJITH S", "dob": "18022008"},
-  {"roll": "715526106148", "name": "SUMAN B", "dob": "07082008"},
-  {"roll": "715526106149", "name": "SURENDHAR S", "dob": "29102008"},
-  {"roll": "715526106150", "name": "SURYA PRAKASH S", "dob": "21032008"},
-  {"roll": "715526106151", "name": "SUTHEESH K S", "dob": "12082008"},
-  {"roll": "715526106152", "name": "SWATHI B", "dob": "26082008"},
-  {"roll": "715526106153", "name": "SWATHI R", "dob": "01032008"},
-  {"roll": "715526106154", "name": "SWETHA S", "dob": "21042008"},
-  {"roll": "715526106155", "name": "THANYASRI M", "dob": "14102008"},
-  {"roll": "715526106156", "name": "THARANIDHARAN G S", "dob": "07072008"},
-  {"roll": "715526106157", "name": "THARUNIKA A", "dob": "17062008"},
-  {"roll": "715526106158", "name": "THASLEEMA S", "dob": "09122008"},
-  {"roll": "715526106159", "name": "THEJASHWINI K G", "dob": "23072008"},
-  {"roll": "715526106160", "name": "VAISHNAVI M S", "dob": "06032008"},
-  {"roll": "715526106161", "name": "VARSHA V", "dob": "04012008"},
-  {"roll": "715526106162", "name": "VARSHINI A", "dob": "11092008"},
-  {"roll": "715526106163", "name": "VASANTHA KUMAR M", "dob": "25042008"},
-  {"roll": "715526106164", "name": "VELMURUGAN S", "dob": "16112008"},
-  {"roll": "715526106165", "name": "VENKATESH PRASAD M", "dob": "05112008"},
-  {"roll": "715526106166", "name": "VIBIN PRANAV S", "dob": "29102008"},
-  {"roll": "715526106167", "name": "VIGNESH A", "dob": "03052008"},
-  {"roll": "715526106168", "name": "VIJAY S", "dob": "11082008"},
-  {"roll": "715526106169", "name": "VIJAYALAKSHMI K", "dob": "25032008"},
-  {"roll": "715526106170", "name": "VIJAYARAGHAVAN A R", "dob": "18092008"},
-  {"roll": "715526106171", "name": "VIMAL S", "dob": "11102008"},
-  {"roll": "715526106172", "name": "VINITHA M", "dob": "21042008"},
-  {"roll": "715526106173", "name": "YASHWANTH S", "dob": "03052008"},
-  {"roll": "715526106174", "name": "YOGARAJ K", "dob": "04022008"},
-  {"roll": "715526106175", "name": "YUGANATHAN C", "dob": "24082008"},
-  {"roll": "715526106176", "name": "YUKESH J", "dob": "13062008"}
+  {"roll": "715526106123", "name": "RUMAANA M", "dob": "08102008"},
+  {"roll": "715526106124", "name": "SAM DHINAKARAN K", "dob": "04032008"},
+  {"roll": "715526106125", "name": "SAMRITHA B", "dob": "28022009"},
+  {"roll": "715526106126", "name": "SANJAY J", "dob": "01112008"},
+  {"roll": "715526106127", "name": "N R SANJAY PRANAV", "dob": "20102008"},
+  {"roll": "715526106128", "name": "S SANJAYKARTHIKEYA", "dob": "21072008"},
+  {"roll": "715526106129", "name": "SANJAYSRINIVAS K", "dob": "23072008"},
+  {"roll": "715526106130", "name": "SANJIT KARTHIKEYA C", "dob": "23112008"},
+  {"roll": "715526106131", "name": "V S SANTHOSH", "dob": "25062008"},
+  {"roll": "715526106132", "name": "SARATHI V", "dob": "28022008"},
+  {"roll": "715526106133", "name": "SARVESH R N", "dob": "18052009"},
+  {"roll": "715526106134", "name": "SASHVANTH R L", "dob": "14072009"},
+  {"roll": "715526106135", "name": "SASMITHA V", "dob": "21082008"},
+  {"roll": "715526106136", "name": "SELVARAGAVAN S", "dob": "22082009"},
+  {"roll": "715526106137", "name": "SHAASHINEE S", "dob": "21052009"},
+  {"roll": "715526106138", "name": "SHARUJAN V", "dob": "21052009"},
+  {"roll": "715526106139", "name": "SHASHANK P", "dob": "02032009"},
+  {"roll": "715526106140", "name": "SHREYA VIJAI", "dob": "24022008"},
+  {"roll": "715526106141", "name": "SIDDHARTH S", "dob": "03042008"},
+  {"roll": "715526106142", "name": "SIVARANJANI U", "dob": "04112008"},
+  {"roll": "715526106143", "name": "SOMESWAR R", "dob": "11032009"},
+  {"roll": "715526106144", "name": "SREEMITHA V U", "dob": "10112008"},
+  {"roll": "715526106145", "name": "SRI HARI D", "dob": "11102008"},
+  {"roll": "715526106146", "name": "SRI NITHISH D", "dob": "31012009"},
+  {"roll": "715526106147", "name": "SRIDANYA P", "dob": "27022009"},
+  {"roll": "715526106148", "name": "SRISTHIKA L", "dob": "22022009"},
+  {"roll": "715526106149", "name": "SUJAN P", "dob": "02032009"},
+  {"roll": "715526106150", "name": "SUKHESH M", "dob": "29122008"},
+  {"roll": "715526106151", "name": "SURIYA V S", "dob": "23012008"},
+  {"roll": "715526106152", "name": "SURUTHIKA R", "dob": "17062009"},
+  {"roll": "715526106153", "name": "SUSINILAVAN R", "dob": "05012009"},
+  {"roll": "715526106154", "name": "SWETHA K", "dob": "23112008"},
+  {"roll": "715526106155", "name": "SWETHA T G R", "dob": "11102008"},
+  {"roll": "715526106156", "name": "TARUN S S", "dob": "25112008"},
+  {"roll": "715526106157", "name": "THAMARAI SELVAN I", "dob": "25022009"},
+  {"roll": "715526106158", "name": "THARUN KUMAR P", "dob": "10092008"},
+  {"roll": "715526106159", "name": "THARUN SIVAKUMAR M", "dob": "12072008"},
+  {"roll": "715526106160", "name": "THARUNADHITHYA V", "dob": "25092008"},
+  {"roll": "715526106161", "name": "THIVYAVARSHINI C", "dob": "15032009"},
+  {"roll": "715526106163", "name": "VARSHANA SREE G", "dob": "01042009"},
+  {"roll": "715526106164", "name": "VEDHA VIKASHINI D", "dob": "05032009"},
+  {"roll": "715526106165", "name": "VETRIVEL T", "dob": "08042009"},
+  {"roll": "715526106166", "name": "VIGNESH ATHITHYAN M", "dob": "21092008"},
+  {"roll": "715526106167", "name": "VIGNESH SARAVANAN K", "dob": "05062008"},
+  {"roll": "715526106168", "name": "VIJAYANISHANTH D", "dob": "07112006"},
+  {"roll": "715526106169", "name": "VIKAS KARTHIK S", "dob": "24022008"},
+  {"roll": "715526106170", "name": "VIKASH P P", "dob": "11122008"},
+  {"roll": "715526106171", "name": "VINOTH BALAJI S", "dob": "19072009"},
+  {"roll": "715526106172", "name": "VISHNUCHARAN P", "dob": "20122009"},
+  {"roll": "715526106173", "name": "VIVIN M (Edappadi)", "dob": "31122008"},
+  {"roll": "715526106174", "name": "VIVIN M (Vadavalli)", "dob": "21012008"},
+  {"roll": "715526106175", "name": "YADHUNANDHAN C A M", "dob": "17062008"},
+  {"roll": "715526106176", "name": "YASHWANTH K", "dob": "17112008"},
+  {"roll": "715526106177", "name": "YOGAMALENI R", "dob": "18022009"}
 ];
 
 function createInitialDatabase() {
@@ -111,19 +111,25 @@ function createInitialDatabase() {
     { id: 'team-dsp', name: 'Team Gamma (Signal & Communications)', description: 'Signal processing, network architecture & communication links.', createdAt: '2026-11-01' },
   ];
 
-  const students = ECE_STUDENTS.map((s, idx) => ({
-    id: `student-${s.roll}`,
-    username: s.roll,
-    password: s.dob,
-    name: s.name,
-    role: 'student',
-    roll: s.roll,
-    dob: s.dob,
-    section: 'Classroom',
-    teamId: initialTeams[idx % initialTeams.length].id,
-    avatar: `https://api.dicebear.com/7.x/bottts-neutral/svg?seed=${s.roll}`,
-    bio: `TeamIn Member • Collaborative engineering & project development.`
-  }));
+  const students = ECE_STUDENTS.map((s, idx) => {
+    let teamId = 'team-iot';
+    if (idx >= 20 && idx < 40) teamId = 'team-vlsi';
+    else if (idx >= 40) teamId = 'team-dsp';
+
+    return {
+      id: `u-${s.roll}`,
+      username: s.roll,
+      password: s.dob,
+      name: s.name,
+      role: 'student',
+      roll: s.roll,
+      dob: s.dob,
+      section: 'Classroom',
+      teamId,
+      avatar: `https://api.dicebear.com/7.x/bottts-neutral/svg?seed=${s.roll}`,
+      bio: `Roll No: ${s.roll} | TeamIn Member.`
+    };
+  });
 
   return {
     users: [superAdmin, ...students],
@@ -146,11 +152,17 @@ function getDb() {
       const parsed = JSON.parse(raw);
       const initial = createInitialDatabase();
       const userMap = new Map();
-      initial.users.forEach((u) => userMap.set(String(u.id), u));
+      // First seed baseline accounts (Superadmin + 58 students) keyed by lowercase username
+      initial.users.forEach((u) => userMap.set(u.username.toLowerCase(), u));
       if (Array.isArray(parsed.users)) {
         parsed.users.forEach((u) => {
-          const ex = userMap.get(String(u.id));
-          userMap.set(String(u.id), { ...ex, ...u });
+          if (u && u.username) {
+            const key = u.username.toLowerCase();
+            const existing = userMap.get(key);
+            // Ensure student id is canonical u-{roll}
+            const canonicalId = (u.role === 'student' && u.roll) ? `u-${u.roll}` : (existing ? existing.id : u.id);
+            userMap.set(key, { ...existing, ...u, id: canonicalId });
+          }
         });
       }
       inMemoryDb = {
@@ -214,7 +226,7 @@ function parseJsonBody(req) {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
-      if (body.length > 10 * 1024 * 1024) {
+      if (body.length > 50 * 1024 * 1024) {
         req.destroy();
         resolve({});
       }
@@ -283,7 +295,7 @@ const server = http.createServer(async (req, res) => {
     }
     const db = getDb();
     const newPost = {
-      id: body.id || `post_${Date.now()}_${Math.random().toString(36).substr(2, 7)}`,
+      id: body.id || `p-${Date.now()}-${Math.random().toString(36).substr(2, 7)}`,
       authorId: String(body.authorId),
       teamId: body.teamId ? String(body.teamId) : null,
       type: body.type === 'individual' ? 'individual' : 'team',
@@ -293,9 +305,9 @@ const server = http.createServer(async (req, res) => {
       mediaType: body.mediaType || 'none',
       mediaUrl: body.mediaUrl || null,
       contributions: Array.isArray(body.contributions) ? body.contributions : [],
-      createdAt: body.createdAt || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      createdAt: body.createdAt || new Date().toISOString(),
     };
-    db.posts = [newPost, ...db.posts];
+    db.posts = [newPost, ...db.posts.filter((p) => p.id !== newPost.id)];
     saveDb(db);
     broadcastEvent('NEW_POST', newPost);
     return sendJson(res, 201, { success: true, post: newPost });
@@ -326,9 +338,19 @@ const server = http.createServer(async (req, res) => {
       timestamp: body.timestamp || new Date().toISOString(),
       read: false,
     };
-    db.messages = [...db.messages, newMsg];
-    saveDb(db);
-    broadcastEvent('NEW_MESSAGE', newMsg);
+    const isDup = db.messages.some(
+      (m) =>
+        m.id === newMsg.id ||
+        (String(m.senderId) === newMsg.senderId &&
+          String(m.receiverId) === newMsg.receiverId &&
+          m.content === newMsg.content &&
+          Math.abs(new Date(m.timestamp).getTime() - new Date(newMsg.timestamp).getTime()) < 5000)
+    );
+    if (!isDup) {
+      db.messages = [...db.messages, newMsg];
+      saveDb(db);
+      broadcastEvent('NEW_MESSAGE', newMsg);
+    }
     return sendJson(res, 201, { success: true, message: newMsg });
   }
 
