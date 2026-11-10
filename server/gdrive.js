@@ -17,14 +17,14 @@ let tokenExpiresAt = 0;
 let cachedSystemFolderId = null;
 let cachedSystemDbFileId = null;
 
-// Active Resumable Upload Sessions: uploadId -> { uploadUri, filename, mimeType, fileSize, createdAt }
+// Active Resumable Upload Sessions: uploadId -> { uploadUri, filename, mimeType, fileSize, createdAt, lastActivityAt }
 const resumableSessions = new Map();
 
-// Cleanup expired upload sessions (> 1 hour)
+// Cleanup inactive upload sessions (> 2 hours of inactivity)
 const sessionCleanupInterval = setInterval(() => {
-  const cutoff = Date.now() - 60 * 60 * 1000;
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
   for (const [id, session] of resumableSessions.entries()) {
-    if (session.createdAt < cutoff) {
+    if ((session.lastActivityAt || session.createdAt) < cutoff) {
       resumableSessions.delete(id);
     }
   }
@@ -163,12 +163,14 @@ export async function initResumableUploadSession({ filename, mimeType, fileSize 
   }
 
   const uploadId = crypto.randomUUID();
+  const now = Date.now();
   resumableSessions.set(uploadId, {
     uploadUri,
     filename: safeFilename,
     mimeType: safeMime,
     fileSize: Number(fileSize) || 0,
-    createdAt: Date.now(),
+    createdAt: now,
+    lastActivityAt: now,
   });
 
   return { uploadId };
@@ -179,6 +181,7 @@ export async function uploadResumableChunk({ uploadId, chunkBuffer, start, end, 
   if (!session) {
     throw new Error('Upload session expired or not found');
   }
+  session.lastActivityAt = Date.now();
 
   const headers = {
     'Content-Length': String(chunkBuffer.length),
@@ -186,11 +189,36 @@ export async function uploadResumableChunk({ uploadId, chunkBuffer, start, end, 
     'Content-Type': session.mimeType,
   };
 
-  const putRes = await fetch(session.uploadUri, {
+  let putRes = await fetch(session.uploadUri, {
     method: 'PUT',
     headers,
     body: chunkBuffer,
   });
+
+  // If chunk retry hit offset mismatch (400/416), query Google's committed byte range cleanly
+  if (putRes.status === 400 || putRes.status === 416) {
+    const statusRes = await fetch(session.uploadUri, {
+      method: 'PUT',
+      headers: {
+        'Content-Length': '0',
+        'Content-Range': `bytes */${total}`,
+      },
+    });
+    if (statusRes.status === 308) {
+      const committedRange = statusRes.headers.get('range') || '';
+      const match = committedRange.match(/bytes=0-(\d+)/);
+      const committedEnd = match ? Number(match[1]) + 1 : 0;
+      if (committedEnd >= end) {
+        return {
+          complete: false,
+          uploadedBytes: committedEnd,
+          totalBytes: total,
+        };
+      }
+    } else if (statusRes.ok) {
+      putRes = statusRes;
+    }
+  }
 
   // Google Drive returns 308 Resume Incomplete for intermediate chunks
   if (putRes.status === 308) {

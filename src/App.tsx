@@ -618,22 +618,25 @@ async function apiUpdateTeam(team: { id: string; name: string; description?: str
   }
 }
 
-const UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB (exact multiple of 256 KiB required by Google Drive Resumable API)
-
 async function apiUploadFile(
   file: Blob,
   filename: string,
   mimeType: string,
-  onProgress?: (percent: number, uploadedBytes: number, totalBytes: number) => void
+  onProgress?: (percent: number, uploadedBytes: number, totalBytes: number) => void,
+  signal?: AbortSignal
 ): Promise<string> {
   if (!file || file.size === 0) {
     throw new Error('Cannot upload an empty file.');
   }
 
+  // Exact multiples of 256 KiB as required by Google Drive Resumable Upload API
+  const chunkSize = file.size >= 50 * 1024 * 1024 ? 4 * 1024 * 1024 : 2 * 1024 * 1024;
+
   // 1. Initialize Resumable Upload session on backend -> Google Drive Teamin-Media folder
   const initRes = await fetch('/api/upload/init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       filename: filename || `teamin-${Date.now()}`,
       mimeType: mimeType || file.type || 'application/octet-stream',
@@ -651,21 +654,28 @@ async function apiUploadFile(
     throw new Error('Server did not return an upload session ID.');
   }
 
-  // 2. Stream raw binary chunks sequentially (2 MiB per request — zero base64 bloat)
+  // 2. Stream raw binary chunks sequentially (zero base64 bloat, zero proxy timeout)
   const total = file.size;
-  for (let start = 0; start < total; start += UPLOAD_CHUNK_SIZE) {
-    const end = Math.min(start + UPLOAD_CHUNK_SIZE, total);
+  for (let start = 0; start < total; start += chunkSize) {
+    if (signal?.aborted) {
+      throw new DOMException('Upload cancelled by user.', 'AbortError');
+    }
+    const end = Math.min(start + chunkSize, total);
     const chunkBlob = file.slice(start, end);
 
     let lastErr: any = null;
     let chunkData: any = null;
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) {
+        throw new DOMException('Upload cancelled by user.', 'AbortError');
+      }
       try {
         const chunkRes = await fetch(
           `/api/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&start=${start}&end=${end}&total=${total}`,
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/octet-stream' },
+            signal,
             body: chunkBlob,
           }
         );
@@ -676,7 +686,10 @@ async function apiUploadFile(
         chunkData = await chunkRes.json();
         lastErr = null;
         break;
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || signal?.aborted) {
+          throw err;
+        }
         lastErr = err;
         await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
       }
@@ -3075,6 +3088,13 @@ function PostCreationModal({
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ percent: number; uploaded: number; total: number } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
 
   // Live Microphone Audio Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -3109,11 +3129,15 @@ function PostCreationModal({
     }
   };
 
-  // Device file upload (image / video / audio) streamed in raw 2MB binary chunks directly to 5TB Google Drive
+  // Device file upload (image / video / audio) streamed in raw binary chunks directly to 5TB Google Drive
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
 
     setUploadError(null);
     setMediaUrl(null);
@@ -3122,19 +3146,28 @@ function PostCreationModal({
     setUploadProgress({ percent: 0, uploaded: 0, total: file.size });
 
     try {
-      const gdriveUrl = await apiUploadFile(file, file.name, file.type, (percent, uploaded, total) => {
-        setUploadProgress({ percent, uploaded, total });
-      });
+      const gdriveUrl = await apiUploadFile(
+        file,
+        file.name,
+        file.type,
+        (percent, uploaded, total) => setUploadProgress({ percent, uploaded, total }),
+        controller.signal
+      );
       setMediaUrl(gdriveUrl);
       if (file.type.startsWith('image/')) setMediaType('image');
       else if (file.type.startsWith('video/')) setMediaType('video');
       else if (file.type.startsWith('audio/')) setMediaType('audio');
     } catch (err: any) {
-      console.error('[Post] File upload error:', err);
-      setUploadError(err?.message || 'Could not upload file to 5TB Google Drive. Please try again.');
+      if (err?.name === 'AbortError') {
+        setUploadError('Upload cancelled.');
+      } else {
+        console.error('[Post] File upload error:', err);
+        setUploadError(err?.message || 'Could not upload file to 5TB Google Drive. Please try again.');
+      }
       setMediaUrl(null);
       setMediaType('none');
     } finally {
+      uploadAbortRef.current = null;
       setIsUploading(false);
       setUploadProgress(null);
     }
@@ -3338,13 +3371,22 @@ function PostCreationModal({
             {/* Uploading progress indicator */}
             {isUploading && (
               <div className="mt-2 p-2.5 bg-[#FFE600] border-2 border-black font-mono text-xs font-black space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span>☁️ Uploading to 5TB Google Drive...</span>
-                  {uploadProgress && (
-                    <span>
-                      {uploadProgress.percent}% ({formatBytes(uploadProgress.uploaded)} / {formatBytes(uploadProgress.total)})
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {uploadProgress && (
+                      <span>
+                        {uploadProgress.percent}% ({formatBytes(uploadProgress.uploaded)} / {formatBytes(uploadProgress.total)})
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => uploadAbortRef.current?.abort()}
+                      className="px-2 py-0.5 bg-[#FB7185] border border-black text-[10px] font-black uppercase cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
                 {uploadProgress && (
                   <div className="w-full h-2.5 bg-white border border-black overflow-hidden">
