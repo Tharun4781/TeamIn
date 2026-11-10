@@ -618,6 +618,74 @@ async function apiUpdateTeam(team: { id: string; name: string; description?: str
   }
 }
 
+function xhrPut(
+  url: string,
+  body: Blob,
+  contentType: string,
+  onBytes?: (loaded: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<any> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Upload cancelled by user.', 'AbortError'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url, true);
+    xhr.setRequestHeader('Content-Type', contentType || 'application/octet-stream');
+
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {}
+      reject(new DOMException('Upload cancelled by user.', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.upload.onprogress = (e) => {
+      if (onBytes) {
+        onBytes(e.loaded, e.lengthComputable && e.total > 0 ? e.total : body.size);
+      }
+    };
+
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(xhr.responseText ? JSON.parse(xhr.responseText) : {});
+        } catch {
+          resolve({});
+        }
+      } else {
+        let msg = `Upload failed (HTTP ${xhr.status})`;
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          if (parsed?.error?.message) msg = parsed.error.message;
+          else if (parsed?.error) msg = String(parsed.error);
+        } catch {}
+        const err: any = new Error(msg);
+        err.status = xhr.status;
+        reject(err);
+      }
+    };
+
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      const err: any = new Error('Network or CORS connection interrupted during upload');
+      err.status = 0;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Upload cancelled by user.', 'AbortError'));
+    };
+
+    xhr.send(body);
+  });
+}
+
 async function apiUploadFile(
   file: Blob,
   filename: string,
@@ -629,18 +697,19 @@ async function apiUploadFile(
     throw new Error('Cannot upload an empty file.');
   }
 
-  // Exact multiples of 256 KiB as required by Google Drive Resumable Upload API
-  const chunkSize = file.size >= 50 * 1024 * 1024 ? 4 * 1024 * 1024 : 2 * 1024 * 1024;
+  const safeFilename = filename || `teamin-${Date.now()}`;
+  const safeMime = mimeType || file.type || 'application/octet-stream';
+  const total = file.size;
 
-  // 1. Initialize Resumable Upload session on backend -> Google Drive Teamin-Media folder
+  // 1. Get CORS-authorized direct Google Drive Resumable Upload URI from backend
   const initRes = await fetch('/api/upload/init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
-      filename: filename || `teamin-${Date.now()}`,
-      mimeType: mimeType || file.type || 'application/octet-stream',
-      fileSize: file.size,
+      filename: safeFilename,
+      mimeType: safeMime,
+      fileSize: total,
     }),
   });
 
@@ -649,13 +718,75 @@ async function apiUploadFile(
     throw new Error(errData.error || `Failed to start cloud upload (HTTP ${initRes.status})`);
   }
 
-  const { uploadId } = await initRes.json();
+  const { uploadId, uploadUri } = await initRes.json();
   if (!uploadId) {
     throw new Error('Server did not return an upload session ID.');
   }
 
-  // 2. Stream raw binary chunks sequentially (zero base64 bloat, zero proxy timeout)
-  const total = file.size;
+  // 2. PRIMARY FAST PATH: 1-Hop Direct Browser -> Google Drive Edge CDN (full ISP speed + smooth KB progress)
+  if (uploadUri) {
+    try {
+      const driveData = await xhrPut(
+        uploadUri,
+        file,
+        safeMime,
+        (loaded) => {
+          if (onProgress) {
+            const clamped = Math.min(loaded, total);
+            onProgress(Math.min(99, Math.round((clamped / total) * 100)), clamped, total);
+          }
+        },
+        signal
+      );
+
+      if (driveData?.id) {
+        const completeRes = await fetch('/api/upload/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            fileId: driveData.id,
+            filename: safeFilename,
+            mimeType: safeMime,
+            uploadId,
+          }),
+        });
+        if (!completeRes.ok) {
+          const errJson = await completeRes.json().catch(() => ({}));
+          throw new Error(errJson.error || `Failed to finalize Drive permissions (HTTP ${completeRes.status})`);
+        }
+        const finalData = await completeRes.json();
+        if (finalData?.url) {
+          if (onProgress) onProgress(100, total, total);
+          return finalData.url;
+        }
+      }
+    } catch (directErr: any) {
+      if (directErr?.name === 'AbortError' || signal?.aborted) {
+        throw directErr;
+      }
+      console.warn('[Direct GDrive Upload] Falling back to chunked server relay:', directErr?.message || directErr);
+    }
+  }
+
+  // 3. RESILIENT FALLBACK: Server-relayed 4 MiB / 2 MiB XHR chunk streaming (also smooth byte progress)
+  const fallbackInitRes = await fetch('/api/upload/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      filename: safeFilename,
+      mimeType: safeMime,
+      fileSize: total,
+    }),
+  });
+  if (!fallbackInitRes.ok) {
+    const errData = await fallbackInitRes.json().catch(() => ({}));
+    throw new Error(errData.error || `Fallback upload init failed (HTTP ${fallbackInitRes.status})`);
+  }
+  const { uploadId: fallbackUploadId } = await fallbackInitRes.json();
+
+  const chunkSize = total >= 50 * 1024 * 1024 ? 4 * 1024 * 1024 : 2 * 1024 * 1024;
   for (let start = 0; start < total; start += chunkSize) {
     if (signal?.aborted) {
       throw new DOMException('Upload cancelled by user.', 'AbortError');
@@ -670,20 +801,18 @@ async function apiUploadFile(
         throw new DOMException('Upload cancelled by user.', 'AbortError');
       }
       try {
-        const chunkRes = await fetch(
-          `/api/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&start=${start}&end=${end}&total=${total}`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            signal,
-            body: chunkBlob,
-          }
+        chunkData = await xhrPut(
+          `/api/upload/chunk?uploadId=${encodeURIComponent(fallbackUploadId)}&start=${start}&end=${end}&total=${total}`,
+          chunkBlob,
+          'application/octet-stream',
+          (loaded) => {
+            if (onProgress) {
+              const overall = Math.min(start + loaded, total);
+              onProgress(Math.min(99, Math.round((overall / total) * 100)), overall, total);
+            }
+          },
+          signal
         );
-        if (!chunkRes.ok) {
-          const errJson = await chunkRes.json().catch(() => ({}));
-          throw new Error(errJson.error || `Chunk upload failed (HTTP ${chunkRes.status})`);
-        }
-        chunkData = await chunkRes.json();
         lastErr = null;
         break;
       } catch (err: any) {
@@ -699,11 +828,8 @@ async function apiUploadFile(
       throw lastErr;
     }
 
-    if (onProgress) {
-      onProgress(Math.min(100, Math.round((end / total) * 100)), end, total);
-    }
-
     if (chunkData?.complete && chunkData?.url) {
+      if (onProgress) onProgress(100, total, total);
       return chunkData.url;
     }
   }

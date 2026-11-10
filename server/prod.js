@@ -7,6 +7,7 @@ import {
   fetchGDriveMediaStream,
   isGDriveConfigured,
   initResumableUploadSession,
+  finalizeDirectUpload,
   uploadResumableChunk,
   loadDbFromGDrive,
   saveDbToGDrive,
@@ -659,7 +660,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { success: true, user: target });
   }
 
-  // 15A. POST /api/upload/init -> Initialize chunked Resumable Upload to 5TB Google Drive
+  // 15A. POST /api/upload/init -> Initialize CORS-bound Direct Resumable Upload (+ chunk fallback session)
   if (pathname === '/api/upload/init' && method === 'POST') {
     try {
       if (!isGDriveConfigured()) {
@@ -667,15 +668,43 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await parseJsonBody(req);
       const { filename, mimeType, fileSize } = body;
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      const clientOrigin = req.headers.origin || (req.headers.host ? `${proto}://${req.headers.host}` : undefined);
       const session = await initResumableUploadSession({
         filename: filename || `teamin-media-${Date.now()}`,
         mimeType: mimeType || 'application/octet-stream',
         fileSize: Number(fileSize) || 0,
+        clientOrigin,
       });
-      return sendJson(res, 200, { success: true, uploadId: session.uploadId });
+      return sendJson(res, 200, {
+        success: true,
+        uploadId: session.uploadId,
+        uploadUri: session.uploadUri,
+      });
     } catch (err) {
       console.error('[API] Upload init error:', err);
       return sendJson(res, 500, { error: err.message || 'Upload initialization failed' });
+    }
+  }
+
+  // 15C. POST /api/upload/complete -> Finalize direct browser-to-Drive upload permissions & return playback URL
+  if (pathname === '/api/upload/complete' && method === 'POST') {
+    try {
+      if (!isGDriveConfigured()) {
+        return sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+      }
+      const body = await parseJsonBody(req);
+      const { fileId, filename, mimeType, uploadId } = body;
+      const result = await finalizeDirectUpload({ fileId, filename, mimeType, uploadId });
+      return sendJson(res, 200, {
+        success: true,
+        url: result.directUrl,
+        fileId: result.fileId,
+        name: result.name,
+      });
+    } catch (err) {
+      console.error('[API] Upload finalize error:', err);
+      return sendJson(res, 500, { error: err.message || 'Upload finalization failed' });
     }
   }
 

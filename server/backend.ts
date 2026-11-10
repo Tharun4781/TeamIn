@@ -7,6 +7,7 @@ import {
   fetchGDriveMediaStream,
   isGDriveConfigured,
   initResumableUploadSession,
+  finalizeDirectUpload,
   uploadResumableChunk,
 } from './gdrive.js';
 
@@ -737,7 +738,7 @@ export function classLinkApiPlugin(): Plugin {
           return;
         }
 
-        // 15A. POST /api/upload/init -> Initialize chunked Resumable Upload to 5TB Google Drive
+        // 15A. POST /api/upload/init -> Initialize CORS-bound Direct Resumable Upload (+ chunk fallback session)
         if (url === '/api/upload/init' && method === 'POST') {
           try {
             if (!isGDriveConfigured()) {
@@ -746,16 +747,49 @@ export function classLinkApiPlugin(): Plugin {
             }
             const body = await parseJsonBody(req);
             const { filename, mimeType, fileSize } = body;
+            const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
+            const clientOrigin =
+              (req.headers.origin as string | undefined) ||
+              (req.headers.host ? `${proto}://${req.headers.host}` : undefined);
             const session = await initResumableUploadSession({
               filename: filename || `teamin-media-${Date.now()}`,
               mimeType: mimeType || 'application/octet-stream',
               fileSize: Number(fileSize) || 0,
+              clientOrigin,
             });
-            sendJson(res, 200, { success: true, uploadId: session.uploadId });
+            sendJson(res, 200, {
+              success: true,
+              uploadId: session.uploadId,
+              uploadUri: session.uploadUri,
+            });
             return;
           } catch (err: any) {
             console.error('[API] Upload init error:', err);
             sendJson(res, 500, { error: err.message || 'Upload initialization failed' });
+            return;
+          }
+        }
+
+        // 15C. POST /api/upload/complete -> Finalize direct browser-to-Drive upload permissions & return URL
+        if (url === '/api/upload/complete' && method === 'POST') {
+          try {
+            if (!isGDriveConfigured()) {
+              sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+              return;
+            }
+            const body = await parseJsonBody(req);
+            const { fileId, filename, mimeType, uploadId } = body;
+            const result = await finalizeDirectUpload({ fileId, filename, mimeType, uploadId });
+            sendJson(res, 200, {
+              success: true,
+              url: result.directUrl,
+              fileId: result.fileId,
+              name: result.name,
+            });
+            return;
+          } catch (err: any) {
+            console.error('[API] Upload finalize error:', err);
+            sendJson(res, 500, { error: err.message || 'Upload finalization failed' });
             return;
           }
         }

@@ -116,7 +116,7 @@ function buildDirectUrl(fileId, mimeType) {
     : `/api/media/${fileId}`;
 }
 
-export async function initResumableUploadSession({ filename, mimeType, fileSize }) {
+export async function initResumableUploadSession({ filename, mimeType, fileSize, clientOrigin }) {
   const config = getGDriveConfig();
   if (!config) {
     throw new Error('Google Drive not configured');
@@ -135,6 +135,9 @@ export async function initResumableUploadSession({ filename, mimeType, fileSize 
     'Content-Type': 'application/json; charset=UTF-8',
     'X-Upload-Content-Type': safeMime,
   };
+  if (clientOrigin) {
+    initHeaders['Origin'] = clientOrigin;
+  }
   if (typeof fileSize === 'number' && fileSize > 0) {
     initHeaders['X-Upload-Content-Length'] = String(fileSize);
   }
@@ -173,7 +176,25 @@ export async function initResumableUploadSession({ filename, mimeType, fileSize 
     lastActivityAt: now,
   });
 
-  return { uploadId };
+  return { uploadId, uploadUri };
+}
+
+export async function finalizeDirectUpload({ fileId, filename, mimeType, uploadId }) {
+  if (!fileId) {
+    throw new Error('Missing fileId to finalize upload');
+  }
+  if (uploadId) {
+    resumableSessions.delete(uploadId);
+  }
+  const token = await getValidAccessToken();
+  if (token) {
+    await setPublicReadPermission(fileId, token);
+  }
+  return {
+    fileId,
+    name: filename || fileId,
+    directUrl: buildDirectUrl(fileId, mimeType),
+  };
 }
 
 export async function uploadResumableChunk({ uploadId, chunkBuffer, start, end, total }) {
