@@ -264,39 +264,12 @@ try {
   }
 } catch (e) {}
 
-// Client-side image compression to prevent browser localStorage QuotaExceeded errors
-function compressImage(file: File, maxDim = 1000, quality = 0.75): Promise<string> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', quality));
-          return;
-        }
-        resolve(e.target?.result as string);
-      };
-      img.onerror = () => resolve(e.target?.result as string);
-      img.src = e.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-  });
+// Format file size neatly for progress indicator
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 // Precise Date & Time formatter for Posts
@@ -645,25 +618,84 @@ async function apiUpdateTeam(team: { id: string; name: string; description?: str
   }
 }
 
-async function apiUploadMedia(dataBase64: string, filename?: string, mimeType?: string): Promise<string> {
-  try {
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        filename: filename || `teamin-${Date.now()}`,
-        mimeType: mimeType || 'application/octet-stream',
-        dataBase64,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.url) return data.url;
-    }
-  } catch (err) {
-    console.warn('[GDrive Upload] Falling back to local data URL:', err);
+const UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB (exact multiple of 256 KiB required by Google Drive Resumable API)
+
+async function apiUploadFile(
+  file: Blob,
+  filename: string,
+  mimeType: string,
+  onProgress?: (percent: number, uploadedBytes: number, totalBytes: number) => void
+): Promise<string> {
+  if (!file || file.size === 0) {
+    throw new Error('Cannot upload an empty file.');
   }
-  return dataBase64;
+
+  // 1. Initialize Resumable Upload session on backend -> Google Drive Teamin-Media folder
+  const initRes = await fetch('/api/upload/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: filename || `teamin-${Date.now()}`,
+      mimeType: mimeType || file.type || 'application/octet-stream',
+      fileSize: file.size,
+    }),
+  });
+
+  if (!initRes.ok) {
+    const errData = await initRes.json().catch(() => ({}));
+    throw new Error(errData.error || `Failed to start cloud upload (HTTP ${initRes.status})`);
+  }
+
+  const { uploadId } = await initRes.json();
+  if (!uploadId) {
+    throw new Error('Server did not return an upload session ID.');
+  }
+
+  // 2. Stream raw binary chunks sequentially (2 MiB per request — zero base64 bloat)
+  const total = file.size;
+  for (let start = 0; start < total; start += UPLOAD_CHUNK_SIZE) {
+    const end = Math.min(start + UPLOAD_CHUNK_SIZE, total);
+    const chunkBlob = file.slice(start, end);
+
+    let lastErr: any = null;
+    let chunkData: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const chunkRes = await fetch(
+          `/api/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&start=${start}&end=${end}&total=${total}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: chunkBlob,
+          }
+        );
+        if (!chunkRes.ok) {
+          const errJson = await chunkRes.json().catch(() => ({}));
+          throw new Error(errJson.error || `Chunk upload failed (HTTP ${chunkRes.status})`);
+        }
+        chunkData = await chunkRes.json();
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      }
+    }
+
+    if (lastErr) {
+      throw lastErr;
+    }
+
+    if (onProgress) {
+      onProgress(Math.min(100, Math.round((end / total) * 100)), end, total);
+    }
+
+    if (chunkData?.complete && chunkData?.url) {
+      return chunkData.url;
+    }
+  }
+
+  throw new Error('Upload completed all chunks without receiving a Google Drive URL.');
 }
 
 async function apiCreateUser(user: Partial<User>): Promise<User | null> {
@@ -1590,6 +1622,7 @@ export function App() {
           initialType={postModalType}
           onClose={() => setIsPostModalOpen(false)}
           onSubmit={async (newPost) => {
+            const ok = await apiCreatePost(newPost);
             setAppState((prev) => {
               const updated = {
                 ...prev,
@@ -1599,9 +1632,12 @@ export function App() {
               return updated;
             });
             window.dispatchEvent(new Event('storage'));
-            showToast('Sprint Post Published!', 'Now visible in classroom feed across accounts.', 'success');
             setIsPostModalOpen(false);
-            await apiCreatePost(newPost);
+            if (ok) {
+              showToast('Sprint Post Published!', 'Saved permanently to cloud & visible across all accounts.', 'success');
+            } else {
+              showToast('Cloud Sync Error', 'Server did not confirm post save. Please re-check connection.', 'coral');
+            }
           }}
         />
       )}
@@ -2481,33 +2517,22 @@ function PostCardItem({
     return [...raw.filter((c) => c.isTeacher), ...raw.filter((c) => !c.isTeacher)];
   }, [appState.comments, post.id]);
 
-  // Handle comment file upload directly to 5TB Google Drive
+  // Handle comment file upload directly to 5TB Google Drive via raw chunked upload
   const handleCommentFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     setIsUploadingComment(true);
     try {
-      if (file.type.startsWith('image/')) {
-        const compressedUrl = await compressImage(file, 800, 0.7);
-        const gdriveUrl = await apiUploadMedia(compressedUrl, file.name, file.type);
-        setCommentMediaUrl(gdriveUrl);
-        setCommentMediaType('image');
-      } else {
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-          const raw = reader.result as string;
-          const gdriveUrl = await apiUploadMedia(raw, file.name, file.type);
-          setCommentMediaUrl(gdriveUrl);
-          if (file.type.startsWith('video/')) setCommentMediaType('video');
-          else if (file.type.startsWith('audio/')) setCommentMediaType('audio');
-          setIsUploadingComment(false);
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
-    } catch (err) {
+      const gdriveUrl = await apiUploadFile(file, file.name, file.type);
+      setCommentMediaUrl(gdriveUrl);
+      if (file.type.startsWith('image/')) setCommentMediaType('image');
+      else if (file.type.startsWith('video/')) setCommentMediaType('video');
+      else if (file.type.startsWith('audio/')) setCommentMediaType('audio');
+    } catch (err: any) {
       console.error('[Comment] Upload error:', err);
+      alert(`Cloud upload failed: ${err?.message || 'Please try again.'}`);
     } finally {
       setIsUploadingComment(false);
     }
@@ -2524,19 +2549,20 @@ function PostCardItem({
         if (e.data.size > 0) commentChunksRef.current.push(e.data);
       };
 
-      commentMediaRecorderRef.current.onstop = () => {
+      commentMediaRecorderRef.current.onstop = async () => {
         const blob = new Blob(commentChunksRef.current, { type: 'audio/webm' });
-        const reader = new FileReader();
+        stream.getTracks().forEach((track) => track.stop());
         setIsUploadingComment(true);
-        reader.onloadend = async () => {
-          const raw = reader.result as string;
-          const gdriveUrl = await apiUploadMedia(raw, `voice-comment-${Date.now()}.webm`, 'audio/webm');
+        try {
+          const gdriveUrl = await apiUploadFile(blob, `voice-comment-${Date.now()}.webm`, 'audio/webm');
           setCommentMediaUrl(gdriveUrl);
           setCommentMediaType('audio');
+        } catch (err: any) {
+          console.error('[Comment Voice] Upload error:', err);
+          alert(`Voice upload failed: ${err?.message || 'Please try again.'}`);
+        } finally {
           setIsUploadingComment(false);
-        };
-        reader.readAsDataURL(blob);
-        stream.getTracks().forEach((track) => track.stop());
+        }
       };
 
       commentMediaRecorderRef.current.start();
@@ -3047,6 +3073,8 @@ function PostCreationModal({
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'audio' | 'none'>('none');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ percent: number; uploaded: number; total: number } | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Live Microphone Audio Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -3081,33 +3109,34 @@ function PostCreationModal({
     }
   };
 
-  // Device file upload (image / video / audio) directly into 5TB Google Drive (Original full resolution, zero compression/cropping)
+  // Device file upload (image / video / audio) streamed in raw 2MB binary chunks directly to 5TB Google Drive
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
+    setUploadError(null);
+    setMediaUrl(null);
+    setMediaType('none');
     setIsUploading(true);
+    setUploadProgress({ percent: 0, uploaded: 0, total: file.size });
+
     try {
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        try {
-          const rawData = reader.result as string;
-          const gdriveUrl = await apiUploadMedia(rawData, file.name, file.type);
-          setMediaUrl(gdriveUrl);
-          if (file.type.startsWith('image/')) setMediaType('image');
-          else if (file.type.startsWith('video/')) setMediaType('video');
-          else if (file.type.startsWith('audio/')) setMediaType('audio');
-        } catch (err) {
-          console.error('[Post] File upload error:', err);
-        } finally {
-          setIsUploading(false);
-        }
-      };
-      reader.readAsDataURL(file);
-      return;
-    } catch (err) {
+      const gdriveUrl = await apiUploadFile(file, file.name, file.type, (percent, uploaded, total) => {
+        setUploadProgress({ percent, uploaded, total });
+      });
+      setMediaUrl(gdriveUrl);
+      if (file.type.startsWith('image/')) setMediaType('image');
+      else if (file.type.startsWith('video/')) setMediaType('video');
+      else if (file.type.startsWith('audio/')) setMediaType('audio');
+    } catch (err: any) {
       console.error('[Post] File upload error:', err);
+      setUploadError(err?.message || 'Could not upload file to 5TB Google Drive. Please try again.');
+      setMediaUrl(null);
+      setMediaType('none');
+    } finally {
       setIsUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -3122,19 +3151,28 @@ function PostCreationModal({
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
-      mediaRecorderRef.current.onstop = () => {
+      mediaRecorderRef.current.onstop = async () => {
         const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        const reader = new FileReader();
+        stream.getTracks().forEach((track) => track.stop());
+        setUploadError(null);
         setIsUploading(true);
-        reader.onloadend = async () => {
-          const rawData = reader.result as string;
-          const gdriveUrl = await apiUploadMedia(rawData, `voice-note-${Date.now()}.webm`, 'audio/webm');
+        setUploadProgress({ percent: 0, uploaded: 0, total: blob.size });
+        try {
+          const gdriveUrl = await apiUploadFile(
+            blob,
+            `voice-note-${Date.now()}.webm`,
+            'audio/webm',
+            (percent, uploaded, total) => setUploadProgress({ percent, uploaded, total })
+          );
           setMediaUrl(gdriveUrl);
           setMediaType('audio');
+        } catch (err: any) {
+          console.error('[Post Voice] Upload error:', err);
+          setUploadError(err?.message || 'Voice note upload failed. Please try again.');
+        } finally {
           setIsUploading(false);
-        };
-        reader.readAsDataURL(blob);
-        stream.getTracks().forEach((track) => track.stop());
+          setUploadProgress(null);
+        }
       };
 
       mediaRecorderRef.current.start();
@@ -3158,6 +3196,7 @@ function PostCreationModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploading) return;
     if (!title.trim() || !caption.trim()) return;
 
     const newPost: Post = {
@@ -3298,26 +3337,54 @@ function PostCreationModal({
 
             {/* Uploading progress indicator */}
             {isUploading && (
-              <div className="mt-2 p-2 bg-[#FFE600] border-2 border-black font-mono text-xs font-black animate-pulse flex items-center justify-center gap-2">
-                <span>☁️ Uploading directly to 5TB Google Drive...</span>
+              <div className="mt-2 p-2.5 bg-[#FFE600] border-2 border-black font-mono text-xs font-black space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span>☁️ Uploading to 5TB Google Drive...</span>
+                  {uploadProgress && (
+                    <span>
+                      {uploadProgress.percent}% ({formatBytes(uploadProgress.uploaded)} / {formatBytes(uploadProgress.total)})
+                    </span>
+                  )}
+                </div>
+                {uploadProgress && (
+                  <div className="w-full h-2.5 bg-white border border-black overflow-hidden">
+                    <div
+                      className="h-full bg-[#A3E635] transition-all duration-200"
+                      style={{ width: `${uploadProgress.percent}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Explicit Upload Error Banner */}
+            {uploadError && !isUploading && (
+              <div className="mt-2 p-2.5 bg-[#FB7185] border-2 border-black font-mono text-xs font-bold text-black flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Upload Failed: {uploadError}</span>
               </div>
             )}
 
             {/* Media Preview */}
             {mediaUrl && !isUploading && (
               <div className="mt-2 p-2 bg-white border border-black">
-                {mediaType === 'image' && <img src={mediaUrl} className="max-h-48 mx-auto" />}
-                {mediaType === 'video' && <video controls src={mediaUrl} className="max-h-48 w-full" />}
+                {mediaType === 'image' && <img src={mediaUrl} className="max-h-48 w-auto max-w-full object-contain mx-auto" />}
+                {mediaType === 'video' && <video controls src={mediaUrl} className="max-h-48 w-auto max-w-full object-contain mx-auto bg-black" />}
                 {mediaType === 'audio' && <audio controls src={mediaUrl} className="w-full" />}
-                <div className="mt-1 flex items-center justify-between text-[10px] font-mono">
-                  <span className="text-[#16A34A] font-bold">✓ Synced to 5TB Drive</span>
+                <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono">
+                  {mediaUrl.startsWith('/api/media/') || mediaUrl.includes('googleusercontent.com') ? (
+                    <span className="text-[#16A34A] font-bold">✓ Verified in 5TB Drive (Teamin-Media)</span>
+                  ) : (
+                    <span className="text-amber-700 font-bold">⚠ Local preview only (not in cloud)</span>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setMediaUrl(null);
                       setMediaType('none');
+                      setUploadError(null);
                     }}
-                    className="text-red-600 underline"
+                    className="text-red-600 underline cursor-pointer"
                   >
                     Remove Media
                   </button>

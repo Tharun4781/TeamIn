@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, ViteDevServer } from 'vite';
-import { uploadMediaToGDrive, fetchGDriveMediaStream, isGDriveConfigured } from './gdrive.js';
+import {
+  uploadMediaToGDrive,
+  fetchGDriveMediaStream,
+  isGDriveConfigured,
+  initResumableUploadSession,
+  uploadResumableChunk,
+} from './gdrive.js';
 
 export interface User {
   id: string;
@@ -309,11 +315,36 @@ function parseJsonBody(req: IncomingMessage): Promise<any> {
   });
 }
 
+function parseBinaryBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        req.destroy();
+        reject(new Error(`Chunk exceeds maximum allowed size (${maxBytes} bytes)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!aborted) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
 function sendJson(res: ServerResponse, statusCode: number, data: any) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
   });
   res.end(JSON.stringify(data));
@@ -327,14 +358,16 @@ export function classLinkApiPlugin(): Plugin {
       getDb();
 
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-        const url = req.url || '';
+        const rawUrl = req.url || '';
+        const parsedUrl = new URL(rawUrl, 'http://localhost');
+        const url = parsedUrl.pathname;
         const method = req.method?.toUpperCase() || 'GET';
 
         // Handle CORS preflight
         if (method === 'OPTIONS' && url.startsWith('/api/')) {
           res.writeHead(204, {
             'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+            'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type',
           });
           res.end();
@@ -704,9 +737,86 @@ export function classLinkApiPlugin(): Plugin {
           return;
         }
 
-        // 15. POST /api/upload -> Direct automatic upload to 5TB Google Drive
+        // 15A. POST /api/upload/init -> Initialize chunked Resumable Upload to 5TB Google Drive
+        if (url === '/api/upload/init' && method === 'POST') {
+          try {
+            if (!isGDriveConfigured()) {
+              sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+              return;
+            }
+            const body = await parseJsonBody(req);
+            const { filename, mimeType, fileSize } = body;
+            const session = await initResumableUploadSession({
+              filename: filename || `teamin-media-${Date.now()}`,
+              mimeType: mimeType || 'application/octet-stream',
+              fileSize: Number(fileSize) || 0,
+            });
+            sendJson(res, 200, { success: true, uploadId: session.uploadId });
+            return;
+          } catch (err: any) {
+            console.error('[API] Upload init error:', err);
+            sendJson(res, 500, { error: err.message || 'Upload initialization failed' });
+            return;
+          }
+        }
+
+        // 15B. PUT / POST /api/upload/chunk -> Stream raw binary chunk into Google Drive Resumable Session
+        if (url === '/api/upload/chunk' && (method === 'PUT' || method === 'POST')) {
+          try {
+            if (!isGDriveConfigured()) {
+              sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+              return;
+            }
+            const uploadId = parsedUrl.searchParams.get('uploadId') || '';
+            const start = Number(parsedUrl.searchParams.get('start'));
+            const end = Number(parsedUrl.searchParams.get('end'));
+            const total = Number(parsedUrl.searchParams.get('total'));
+
+            if (!uploadId || Number.isNaN(start) || Number.isNaN(end) || !total || end <= start) {
+              sendJson(res, 400, { error: 'Invalid chunk range parameters' });
+              return;
+            }
+
+            const chunkBuffer = await parseBinaryBody(req, 10 * 1024 * 1024);
+            const result = await uploadResumableChunk({
+              uploadId,
+              chunkBuffer,
+              start,
+              end,
+              total,
+            });
+
+            if (result.complete) {
+              sendJson(res, 200, {
+                success: true,
+                complete: true,
+                url: result.directUrl,
+                fileId: result.fileId,
+                name: result.name,
+              });
+              return;
+            }
+            sendJson(res, 200, {
+              success: true,
+              complete: false,
+              uploadedBytes: result.uploadedBytes,
+              totalBytes: result.totalBytes,
+            });
+            return;
+          } catch (err: any) {
+            console.error('[API] Chunk upload error:', err);
+            sendJson(res, 500, { error: err.message || 'Chunk upload failed' });
+            return;
+          }
+        }
+
+        // 15. POST /api/upload -> Single-request upload to 5TB Google Drive
         if (url === '/api/upload' && method === 'POST') {
           try {
+            if (!isGDriveConfigured()) {
+              sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+              return;
+            }
             const body = await parseJsonBody(req);
             const { filename, mimeType, dataBase64 } = body;
             if (!dataBase64) {
@@ -716,18 +826,13 @@ export function classLinkApiPlugin(): Plugin {
             const cleanBase64 = String(dataBase64).replace(/^data:[^;]+;base64,/, '');
             const buffer = Buffer.from(cleanBase64, 'base64');
 
-            if (isGDriveConfigured()) {
-              const uploaded = await uploadMediaToGDrive({
-                buffer,
-                filename: filename || `teamin-media-${Date.now()}`,
-                mimeType: mimeType || 'image/jpeg'
-              });
-              sendJson(res, 200, { success: true, url: uploaded.directUrl, fileId: uploaded.fileId, name: uploaded.name });
-              return;
-            } else {
-              sendJson(res, 200, { success: true, url: dataBase64, warning: 'Google Drive not configured, kept as local payload' });
-              return;
-            }
+            const uploaded = await uploadMediaToGDrive({
+              buffer,
+              filename: filename || `teamin-media-${Date.now()}`,
+              mimeType: mimeType || 'image/jpeg'
+            });
+            sendJson(res, 200, { success: true, url: uploaded.directUrl, fileId: uploaded.fileId, name: uploaded.name });
+            return;
           } catch (err: any) {
             console.error('[API] Upload error:', err);
             sendJson(res, 500, { error: err.message || 'Upload failed' });
@@ -735,7 +840,7 @@ export function classLinkApiPlugin(): Plugin {
           }
         }
 
-        // 16. GET /api/media/:fileId -> Stream Google Drive video/audio with range support
+        // 16. GET /api/media/:fileId -> Stream Google Drive video/audio with range & backpressure support
         if (url.startsWith('/api/media/') && method === 'GET') {
           const fileId = url.replace('/api/media/', '').split('?')[0].trim();
           if (!fileId) {
@@ -758,24 +863,35 @@ export function classLinkApiPlugin(): Plugin {
             const headers: Record<string, string> = {
               'Content-Type': contentType,
               'Access-Control-Allow-Origin': '*',
+              'Accept-Ranges': 'bytes',
               'Cache-Control': 'public, max-age=86400',
             };
             if (contentLength) headers['Content-Length'] = contentLength;
             if (contentRange) headers['Content-Range'] = contentRange;
-            if (status === 206) headers['Accept-Ranges'] = 'bytes';
 
             res.writeHead(status, headers);
             if (driveRes.body) {
               const reader = driveRes.body.getReader();
+              let closed = false;
+              req.on('close', () => {
+                closed = true;
+                reader.cancel().catch(() => {});
+              });
+
               const pump = async () => {
-                while (true) {
+                while (!closed) {
                   const { done, value } = await reader.read();
-                  if (done) break;
-                  res.write(value);
+                  if (done || closed) break;
+                  const ok = res.write(value);
+                  if (!ok) {
+                    await new Promise<void>((resolve) => res.once('drain', resolve));
+                  }
                 }
-                res.end();
+                if (!res.writableEnded) res.end();
               };
-              pump().catch(() => res.end());
+              pump().catch(() => {
+                if (!res.writableEnded) res.end();
+              });
             } else {
               res.end();
             }

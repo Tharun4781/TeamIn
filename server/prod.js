@@ -2,7 +2,15 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { uploadMediaToGDrive, fetchGDriveMediaStream, isGDriveConfigured } from './gdrive.js';
+import {
+  uploadMediaToGDrive,
+  fetchGDriveMediaStream,
+  isGDriveConfigured,
+  initResumableUploadSession,
+  uploadResumableChunk,
+  loadDbFromGDrive,
+  saveDbToGDrive,
+} from './gdrive.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -143,30 +151,47 @@ function createInitialDatabase() {
 }
 
 let inMemoryDb = null;
+let cloudSyncChain = Promise.resolve();
+let cloudInitDone = false;
+
+function normalizeUsersWithBaseline(parsedUsers) {
+  const initial = createInitialDatabase();
+  const userMap = new Map();
+  // Seed baseline accounts (Superadmin + 58 students) keyed by lowercase username
+  initial.users.forEach((u) => userMap.set(u.username.toLowerCase(), u));
+  if (Array.isArray(parsedUsers)) {
+    parsedUsers.forEach((u) => {
+      if (u && u.username) {
+        const key = u.username.toLowerCase();
+        const existing = userMap.get(key);
+        const canonicalId = (u.role === 'student' && u.roll) ? `u-${u.roll}` : (existing ? existing.id : u.id);
+        userMap.set(key, { ...existing, ...u, id: canonicalId });
+      }
+    });
+  }
+  return Array.from(userMap.values());
+}
+
+function writeDbFileLocally(db) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Error writing DB file:', err);
+  }
+}
 
 function getDb() {
   if (inMemoryDb) return inMemoryDb;
+  const initial = createInitialDatabase();
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
-      const initial = createInitialDatabase();
-      const userMap = new Map();
-      // First seed baseline accounts (Superadmin + 58 students) keyed by lowercase username
-      initial.users.forEach((u) => userMap.set(u.username.toLowerCase(), u));
-      if (Array.isArray(parsed.users)) {
-        parsed.users.forEach((u) => {
-          if (u && u.username) {
-            const key = u.username.toLowerCase();
-            const existing = userMap.get(key);
-            // Ensure student id is canonical u-{roll}
-            const canonicalId = (u.role === 'student' && u.roll) ? `u-${u.roll}` : (existing ? existing.id : u.id);
-            userMap.set(key, { ...existing, ...u, id: canonicalId });
-          }
-        });
-      }
       inMemoryDb = {
-        users: Array.from(userMap.values()),
+        users: normalizeUsersWithBaseline(parsed.users),
         teams: Array.isArray(parsed.teams) && parsed.teams.length > 0 ? parsed.teams : initial.teams,
         posts: Array.isArray(parsed.posts) ? parsed.posts : [],
         ratings: Array.isArray(parsed.ratings) ? parsed.ratings : [],
@@ -180,21 +205,53 @@ function getDb() {
     console.error('Error loading DB file:', err);
   }
 
-  inMemoryDb = createInitialDatabase();
-  saveDb(inMemoryDb);
+  inMemoryDb = initial;
+  writeDbFileLocally(inMemoryDb);
   return inMemoryDb;
+}
+
+const cloudInitPromise = (async () => {
+  try {
+    const localDb = getDb();
+    const remoteDb = await loadDbFromGDrive();
+    if (remoteDb) {
+      inMemoryDb = {
+        users: normalizeUsersWithBaseline(remoteDb.users || localDb.users),
+        teams: Array.isArray(remoteDb.teams) && remoteDb.teams.length > 0 ? remoteDb.teams : localDb.teams,
+        posts: Array.isArray(remoteDb.posts) ? remoteDb.posts : localDb.posts,
+        ratings: Array.isArray(remoteDb.ratings) ? remoteDb.ratings : localDb.ratings,
+        comments: Array.isArray(remoteDb.comments) ? remoteDb.comments : localDb.comments,
+        messages: Array.isArray(remoteDb.messages) ? remoteDb.messages : localDb.messages,
+        pointsLedger: Array.isArray(remoteDb.pointsLedger) ? remoteDb.pointsLedger : localDb.pointsLedger,
+      };
+      writeDbFileLocally(inMemoryDb);
+      console.log('[ClassLink DB] Restored live database snapshot from Google Drive.');
+    }
+  } catch (err) {
+    console.warn('[ClassLink DB] Cloud restore skipped:', err?.message || err);
+  } finally {
+    cloudInitDone = true;
+  }
+})();
+
+async function ensureDbReady() {
+  if (cloudInitDone) return getDb();
+  await Promise.race([
+    cloudInitPromise,
+    new Promise((resolve) => setTimeout(resolve, 4000)),
+  ]);
+  return getDb();
 }
 
 function saveDb(db) {
   inMemoryDb = db;
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error writing DB file:', err);
-  }
+  writeDbFileLocally(db);
+  // Queue serialized async sync to Google Drive so Render free-tier restarts never lose data
+  const snapshot = JSON.parse(JSON.stringify(db));
+  cloudSyncChain = cloudSyncChain
+    .then(() => saveDbToGDrive(snapshot))
+    .catch((err) => console.warn('[ClassLink DB] Cloud sync error:', err?.message || err));
+  return cloudSyncChain;
 }
 
 // SSE Connection Pool
@@ -241,11 +298,36 @@ function parseJsonBody(req) {
   });
 }
 
+function parseBinaryBody(req, maxBytes = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        req.destroy();
+        reject(new Error(`Chunk exceeds maximum allowed size (${maxBytes} bytes)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!aborted) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
   });
   res.end(JSON.stringify(data));
@@ -262,12 +344,17 @@ const server = http.createServer(async (req, res) => {
   // CORS Headers
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
 
   if (method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
     return;
+  }
+
+  // Ensure initial cloud DB restore completes before handling API routes
+  if (pathname.startsWith('/api/')) {
+    await ensureDbReady();
   }
 
   // API ROUTES
@@ -308,7 +395,7 @@ const server = http.createServer(async (req, res) => {
       createdAt: body.createdAt || new Date().toISOString(),
     };
     db.posts = [newPost, ...db.posts.filter((p) => p.id !== newPost.id)];
-    saveDb(db);
+    await saveDb(db);
     broadcastEvent('NEW_POST', newPost);
     return sendJson(res, 201, { success: true, post: newPost });
   }
@@ -572,9 +659,77 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { success: true, user: target });
   }
 
-  // 15. POST /api/upload -> Direct automatic upload to 5TB Google Drive
+  // 15A. POST /api/upload/init -> Initialize chunked Resumable Upload to 5TB Google Drive
+  if (pathname === '/api/upload/init' && method === 'POST') {
+    try {
+      if (!isGDriveConfigured()) {
+        return sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+      }
+      const body = await parseJsonBody(req);
+      const { filename, mimeType, fileSize } = body;
+      const session = await initResumableUploadSession({
+        filename: filename || `teamin-media-${Date.now()}`,
+        mimeType: mimeType || 'application/octet-stream',
+        fileSize: Number(fileSize) || 0,
+      });
+      return sendJson(res, 200, { success: true, uploadId: session.uploadId });
+    } catch (err) {
+      console.error('[API] Upload init error:', err);
+      return sendJson(res, 500, { error: err.message || 'Upload initialization failed' });
+    }
+  }
+
+  // 15B. PUT / POST /api/upload/chunk -> Stream raw binary chunk into Google Drive Resumable Session
+  if (pathname === '/api/upload/chunk' && (method === 'PUT' || method === 'POST')) {
+    try {
+      if (!isGDriveConfigured()) {
+        return sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+      }
+      const uploadId = parsedUrl.searchParams.get('uploadId') || '';
+      const start = Number(parsedUrl.searchParams.get('start'));
+      const end = Number(parsedUrl.searchParams.get('end'));
+      const total = Number(parsedUrl.searchParams.get('total'));
+
+      if (!uploadId || Number.isNaN(start) || Number.isNaN(end) || !total || end <= start) {
+        return sendJson(res, 400, { error: 'Invalid chunk range parameters' });
+      }
+
+      const chunkBuffer = await parseBinaryBody(req, 10 * 1024 * 1024);
+      const result = await uploadResumableChunk({
+        uploadId,
+        chunkBuffer,
+        start,
+        end,
+        total,
+      });
+
+      if (result.complete) {
+        return sendJson(res, 200, {
+          success: true,
+          complete: true,
+          url: result.directUrl,
+          fileId: result.fileId,
+          name: result.name,
+        });
+      }
+      return sendJson(res, 200, {
+        success: true,
+        complete: false,
+        uploadedBytes: result.uploadedBytes,
+        totalBytes: result.totalBytes,
+      });
+    } catch (err) {
+      console.error('[API] Chunk upload error:', err);
+      return sendJson(res, 500, { error: err.message || 'Chunk upload failed' });
+    }
+  }
+
+  // 15. POST /api/upload -> Single-request upload (supports images/audio/smaller files via base64 JSON)
   if (pathname === '/api/upload' && method === 'POST') {
     try {
+      if (!isGDriveConfigured()) {
+        return sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+      }
       const body = await parseJsonBody(req);
       const { filename, mimeType, dataBase64 } = body;
       if (!dataBase64) {
@@ -583,23 +738,19 @@ const server = http.createServer(async (req, res) => {
       const cleanBase64 = String(dataBase64).replace(/^data:[^;]+;base64,/, '');
       const buffer = Buffer.from(cleanBase64, 'base64');
 
-      if (isGDriveConfigured()) {
-        const uploaded = await uploadMediaToGDrive({
-          buffer,
-          filename: filename || `teamin-media-${Date.now()}`,
-          mimeType: mimeType || 'image/jpeg'
-        });
-        return sendJson(res, 200, { success: true, url: uploaded.directUrl, fileId: uploaded.fileId, name: uploaded.name });
-      } else {
-        return sendJson(res, 200, { success: true, url: dataBase64, warning: 'Google Drive not configured, kept as local payload' });
-      }
+      const uploaded = await uploadMediaToGDrive({
+        buffer,
+        filename: filename || `teamin-media-${Date.now()}`,
+        mimeType: mimeType || 'image/jpeg',
+      });
+      return sendJson(res, 200, { success: true, url: uploaded.directUrl, fileId: uploaded.fileId, name: uploaded.name });
     } catch (err) {
       console.error('[API] Upload error:', err);
       return sendJson(res, 500, { error: err.message || 'Upload failed' });
     }
   }
 
-  // 16. GET /api/media/:fileId -> Stream Google Drive video/audio with range support
+  // 16. GET /api/media/:fileId -> Stream Google Drive video/audio with range & backpressure support
   if (pathname.startsWith('/api/media/') && method === 'GET') {
     const fileId = pathname.replace('/api/media/', '').split('?')[0].trim();
     if (!fileId) {
@@ -620,24 +771,35 @@ const server = http.createServer(async (req, res) => {
       const headers = {
         'Content-Type': contentType,
         'Access-Control-Allow-Origin': '*',
+        'Accept-Ranges': 'bytes',
         'Cache-Control': 'public, max-age=86400',
       };
       if (contentLength) headers['Content-Length'] = contentLength;
       if (contentRange) headers['Content-Range'] = contentRange;
-      if (status === 206) headers['Accept-Ranges'] = 'bytes';
 
       res.writeHead(status, headers);
       if (driveRes.body) {
         const reader = driveRes.body.getReader();
+        let closed = false;
+        req.on('close', () => {
+          closed = true;
+          reader.cancel().catch(() => {});
+        });
+
         const pump = async () => {
-          while (true) {
+          while (!closed) {
             const { done, value } = await reader.read();
-            if (done) break;
-            res.write(value);
+            if (done || closed) break;
+            const ok = res.write(value);
+            if (!ok) {
+              await new Promise((resolve) => res.once('drain', resolve));
+            }
           }
-          res.end();
+          if (!res.writableEnded) res.end();
         };
-        pump().catch(() => res.end());
+        pump().catch(() => {
+          if (!res.writableEnded) res.end();
+        });
       } else {
         res.end();
       }
