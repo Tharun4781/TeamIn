@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- Neo-Brutalist Electric Sunset Gradient -->
+    <linearGradient id="nb-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE600" />
+      <stop offset="35%" stop-color="#FF4B72" />
+      <stop offset="70%" stop-color="#C084FC" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+  </defs>
+
+  <!-- Hard Neo-Brutalism Shadow -->
+  <rect x="52" y="52" width="412" height="412" rx="96" fill="#000000" />
+
+  <!-- Main Card Body -->
+  <rect x="36" y="36" width="412" height="412" rx="96" 
+        fill="url(#nb-grad)" 
+        stroke="#000000" 
+        stroke-width="20" />
+
+  <!-- Outer Iconic Contour (Instagram-parallel rounded square) -->
+  <rect x="96" y="96" width="292" height="292" rx="64" 
+        fill="none" 
+        stroke="#000000" 
+        stroke-width="18" />
+
+  <!-- Top Right Accent Beacon (Instagram flash -> Team Star) -->
+  <circle cx="334" cy="154" r="24" fill="#000000" />
+  <circle cx="330" cy="150" r="22" fill="#FFE600" stroke="#000000" stroke-width="8" />
+
+  <!-- Central Team Focal Circle (Instagram lens -> Team Nexus) -->
+  <circle cx="242" cy="242" r="76" fill="#FFFFFF" stroke="#000000" stroke-width="18" />
+
+  <!-- Inside the lens: Interlocking 'T' and 'i' in high-contrast black & yellow -->
+  <text x="242" y="266" 
+        font-family="'Space Grotesk', 'Impact', sans-serif" 
+        font-weight="900" 
+        font-size="82" 
+        fill="#000000" 
+        text-anchor="middle" 
+        letter-spacing="-4">TI</text>
+</svg>

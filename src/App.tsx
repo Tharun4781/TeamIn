@@ -1453,8 +1453,8 @@ export function App() {
           {/* Logo & Section Pill */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button onClick={() => navigateTo('feed')} className="flex items-center gap-2 sm:gap-2.5 text-left focus:outline-none group">
-              <div className="w-9 h-9 sm:w-11 sm:h-11 bg-[#FFE600] border-2 border-black shadow-[2px_2px_0px_0px_#000000] sm:shadow-[3px_3px_0px_0px_#000000] flex items-center justify-center font-black text-lg sm:text-xl group-hover:translate-x-[1px] group-hover:translate-y-[1px] transition-all shrink-0">
-                TI
+              <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl overflow-hidden border-2 border-black shadow-[2px_2px_0px_0px_#000000] sm:shadow-[3px_3px_0px_0px_#000000] flex items-center justify-center group-hover:translate-x-[1px] group-hover:translate-y-[1px] transition-all shrink-0 bg-[#FFE600] p-0.5">
+                <img src="/teamin-logo-neobrutalism.svg" alt="TeamIn Logo" className="w-full h-full object-contain" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
@@ -2122,7 +2122,7 @@ function LoginScreen({ users, onLogin }: LoginScreenProps) {
       {/* Brand Header */}
       <div className="text-center mb-6">
         <div className="inline-flex items-center gap-3 bg-[#FFE600] px-5 py-2.5 border-3 border-black shadow-[4px_4px_0px_0px_#000000] mb-2 font-black text-2xl tracking-tight">
-          <GraduationCap className="w-8 h-8 stroke-[2.5]" />
+          <img src="/teamin-logo-neobrutalism.svg" alt="TeamIn Logo" className="w-8 h-8 object-contain" />
           <span>TeamIn</span>
         </div>
         <p className="font-mono text-xs uppercase tracking-wider font-bold text-neutral-700">

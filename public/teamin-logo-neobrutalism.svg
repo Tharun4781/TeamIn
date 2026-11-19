@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- Neo-Brutalist High-Voltage Sunset Gradient -->
+    <radialGradient id="neo-sunset" cx="24%" cy="20%" r="88%" fx="20%" fy="16%">
+      <stop offset="0%" stop-color="#FFE600" />
+      <stop offset="30%" stop-color="#FF5252" />
+      <stop offset="65%" stop-color="#E11D74" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </radialGradient>
+  </defs>
+
+  <!-- 1. Hard Offset Shadow (Stark Neo-Brutalist 100% Black) -->
+  <rect x="52" y="52" width="408" height="408" rx="88" ry="88" fill="#000000" />
+
+  <!-- 2. Main Squircle Body with Bold 18px Black Border -->
+  <rect x="34" y="34" width="408" height="408" rx="88" ry="88" 
+        fill="url(#neo-sunset)" 
+        stroke="#000000" 
+        stroke-width="18" 
+        stroke-linejoin="round" />
+
+  <!-- 3. Neo-Brutalist Inner Outer Frame (Instagram nod: rounded frame) -->
+  <rect x="86" y="86" width="304" height="304" rx="58" ry="58" 
+        fill="none" 
+        stroke="#000000" 
+        stroke-width="14" 
+        stroke-dasharray="0" />
+
+  <!-- 4. Top-Right Inspiration Beacon (Instagram flash dot -> Team Star / Beacon) -->
+  <!-- Hard shadow for star/dot -->
+  <circle cx="344" cy="144" r="22" fill="#000000" />
+  <circle cx="340" cy="140" r="22" fill="#FFE600" stroke="#000000" stroke-width="10" />
+
+  <!-- 5. Central Collaborative Glyph: Interlocking 'T' and 'i' Conduit -->
+  <!-- Shadow under the central emblem -->
+  <g transform="translate(6, 6)" fill="none" stroke="#000000" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <!-- T crossbar -->
+    <path d="M 160 216 L 296 216" />
+    <!-- T stem descending and looping up into i -->
+    <path d="M 228 216 L 228 288 C 228 326, 276 326, 276 288 L 276 248" />
+  </g>
+
+  <!-- White foreground emblem with heavy black stroke -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <!-- T crossbar -->
+    <path d="M 160 216 L 296 216" />
+    <!-- T stem descending and looping up into i -->
+    <path d="M 228 216 L 228 288 C 228 326, 276 326, 276 288 L 276 248" />
+  </g>
+
+  <!-- Connection Nodes (Student Team Members) -->
+  <!-- Left Node (Team Start) -->
+  <circle cx="160" cy="216" r="14" fill="#FFE600" stroke="#000000" stroke-width="8" />
+  
+  <!-- Right Node (Individual 'i' Loop Terminal) -->
+  <circle cx="276" cy="248" r="14" fill="#A3E635" stroke="#000000" stroke-width="8" />
+
+  <!-- Central Dynamic Dot (The 'i' dot / focal connection) -->
+  <circle cx="276" cy="192" r="14" fill="#FFFFFF" stroke="#000000" stroke-width="8" />
+</svg>
