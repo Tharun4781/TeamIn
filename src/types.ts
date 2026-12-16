@@ -1,0 +1,141 @@
+export type Role = 'teacher' | 'student';
+
+export interface Classroom {
+  id: string;
+  name: string;
+  code: string;
+  semester: string;
+  createdAt: string;
+}
+
+export interface User {
+  id: string;
+  username: string;
+  password: string;
+  name: string;
+  role: Role;
+  roll?: string;
+  dob?: string;
+  section?: string;
+  classId: string | null;
+  teamId: string | null;
+  bio?: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  classId: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface MarkingInstant {
+  id: string;
+  name: string;
+  maxMarks: number;
+  weightage: number;
+  order: number;
+}
+
+export interface Assignment {
+  id: string;
+  classId: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  allowMediaSubmission: boolean;
+  instants: MarkingInstant[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SubmissionAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  mediaType: 'image' | 'video' | 'audio' | 'document';
+  url: string;
+  size?: number;
+}
+
+export interface Submission {
+  id: string;
+  assignmentId: string;
+  classId: string;
+  teamId: string | null;
+  submittedBy: string;
+  title: string;
+  summary: string;
+  attachments: SubmissionAttachment[];
+  contributorIds: string[];
+  submittedAt: string;
+}
+
+export interface InstantScoreEntry {
+  marks: number | null;
+  completed: boolean;
+  evaluatedAt?: string;
+  evaluatedBy?: string;
+}
+
+export interface EvaluationRecord {
+  id: string; // `${assignmentId}::${studentId}`
+  assignmentId: string;
+  classId: string;
+  teamId: string | null;
+  studentId: string;
+  scores: Record<string, InstantScoreEntry>;
+  adminRemark?: string;
+  updatedAt: string;
+}
+
+export interface AdminComment {
+  id: string;
+  assignmentId: string;
+  targetType: 'team' | 'student' | 'submission';
+  targetId: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface AppState {
+  classes: Classroom[];
+  users: User[];
+  teams: Team[];
+  assignments: Assignment[];
+  submissions: Submission[];
+  evaluations: EvaluationRecord[];
+  adminComments: AdminComment[];
+  teamTotals?: Record<string, { teamTotal: number; maxPossibleTeamScore: number; memberCount: number }>;
+}
+
+export interface AssistantTableRow {
+  roll?: string;
+  studentName?: string;
+  teamName?: string;
+  className?: string;
+  score?: string;
+  status?: string;
+  details?: string;
+}
+
+export interface AssistantResponsePayload {
+  answer: string;
+  intent: string;
+  matchedAssignment?: string;
+  matchedInstant?: string;
+  summaryStats?: Array<{ label: string; value: string | number; tone?: 'neutral' | 'success' | 'warning' | 'danger' }>;
+  rows?: AssistantTableRow[];
+  columns?: Array<{ key: keyof AssistantTableRow; label: string }>;
+  poweredBy: 'TeamIn Academic Engine' | 'TeamIn AI (Gemini + Live DB)';
+}
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  message: string;
+  type: 'success' | 'info' | 'warning' | 'error';
+}

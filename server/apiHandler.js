@@ -1,0 +1,894 @@
+import {
+  DEFAULT_CLASS_ID,
+  ensureDbReady,
+  getDb,
+  sanitizeDbForUser,
+  saveDb,
+} from './coreDb.js';
+import { queryAcademicAssistant } from './aiAssistant.js';
+import { getAssignmentTotalWeightage } from '../shared/grading.js';
+import {
+  fetchGDriveMediaStream,
+  finalizeDirectUpload,
+  initResumableUploadSession,
+  isGDriveConfigured,
+  uploadMediaToGDrive,
+  uploadResumableChunk,
+} from './gdrive.js';
+
+function parseJsonBody(req) {
+  return new Promise((resolve) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 50 * 1024 * 1024) {
+        req.destroy();
+        resolve({});
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(body || '{}'));
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function parseBinaryBody(req, maxBytes = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        req.destroy();
+        reject(new Error(`Chunk exceeds maximum allowed size (${maxBytes} bytes)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!aborted) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
+export function sendJson(res, statusCode, data) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function getRequester(db, requesterId) {
+  if (!requesterId) return null;
+  return db.users.find((u) => u.id === String(requesterId)) || null;
+}
+
+function normalizeInstants(rawInstants) {
+  if (!Array.isArray(rawInstants) || rawInstants.length === 0) return [];
+  return rawInstants.map((inst, idx) => ({
+    id: String(inst.id || `inst-${Date.now()}-${idx + 1}`),
+    name: String(inst.name || `Criterion ${idx + 1}`).trim(),
+    maxMarks: Math.max(1, Number(inst.maxMarks) || 10),
+    weightage: Math.max(0, Number(inst.weightage) || 0),
+    order: idx + 1,
+  }));
+}
+
+/**
+ * Handles all /api/* routes cleanly and identically in Vite dev and Node prod.
+ * Returns true if request was handled, false if caller should handle static files/SPA fallback.
+ */
+export async function handleApiRequest(req, res, parsedUrl, method, sseClients, broadcastEvent) {
+  const pathname = parsedUrl.pathname;
+  if (!pathname.startsWith('/api/')) {
+    return false;
+  }
+
+  // Ensure Cloud DB restore finishes before reading/writing
+  await ensureDbReady();
+
+  // 1. POST /api/login -> Authenticate and return scoped state
+  if (pathname === '/api/login' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '').trim();
+    if (!username || !password) {
+      sendJson(res, 400, { error: 'Username and password are required.' });
+      return true;
+    }
+    const db = getDb();
+    const user = db.users.find(
+      (u) => u.username.toLowerCase() === username.toLowerCase() && u.password === password
+    );
+    if (!user) {
+      sendJson(res, 401, { error: 'Invalid credentials. Verify Roll No / Username and Password.' });
+      return true;
+    }
+    const scopedState = sanitizeDbForUser(db, user.id);
+    sendJson(res, 200, { success: true, user, state: scopedState });
+    return true;
+  }
+
+  // 2. GET /api/state?requesterId=... -> Strictly role-scoped state
+  if (pathname === '/api/state' && method === 'GET') {
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const scoped = sanitizeDbForUser(db, requesterId);
+    if (!scoped) {
+      sendJson(res, 401, { error: 'Authentication required to access academic workspace state.' });
+      return true;
+    }
+    sendJson(res, 200, scoped);
+    return true;
+  }
+
+  // 3. GET /api/events -> SSE real-time sync stream (signals clients to re-fetch scoped state)
+  if (pathname === '/api/events' && method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write(`data: ${JSON.stringify({ type: 'CONNECTED', timestamp: Date.now() })}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => sseClients.delete(res));
+    return true;
+  }
+
+  // 4. CLASSES MANAGEMENT (Teacher/Admin Only)
+  if (pathname === '/api/classes' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can create classes.' });
+      return true;
+    }
+    if (!body.name) {
+      sendJson(res, 400, { error: 'Class name is required.' });
+      return true;
+    }
+    const newClass = {
+      id: body.id || `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: String(body.name).trim(),
+      code: String(body.code || body.name).trim(),
+      semester: String(body.semester || 'Academic Year 2026').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    db.classes = [...db.classes, newClass];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'classes' });
+    sendJson(res, 201, { success: true, classroom: newClass });
+    return true;
+  }
+
+  if (pathname === '/api/classes/edit' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can edit classes.' });
+      return true;
+    }
+    const target = db.classes.find((c) => c.id === String(body.id));
+    if (!target) {
+      sendJson(res, 404, { error: 'Class not found.' });
+      return true;
+    }
+    if (body.name) target.name = String(body.name).trim();
+    if (body.code !== undefined) target.code = String(body.code).trim();
+    if (body.semester !== undefined) target.semester = String(body.semester).trim();
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'classes' });
+    sendJson(res, 200, { success: true, classroom: target });
+    return true;
+  }
+
+  // 5. TEAMS MANAGEMENT (Teacher/Admin Only)
+  if (pathname === '/api/teams' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can create teams.' });
+      return true;
+    }
+    if (!body.name) {
+      sendJson(res, 400, { error: 'Team name is required.' });
+      return true;
+    }
+    const classId =
+      body.classId && db.classes.some((c) => c.id === body.classId)
+        ? String(body.classId)
+        : db.classes[0]?.id || DEFAULT_CLASS_ID;
+    const clsName = db.classes.find((c) => c.id === classId)?.name || 'Classroom';
+
+    const newTeam = {
+      id: body.id || `team-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: String(body.name).trim(),
+      classId,
+      description: String(body.description || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    db.teams = [...db.teams, newTeam];
+
+    if (Array.isArray(body.memberIds)) {
+      const memberSet = new Set(body.memberIds.map(String));
+      for (const user of db.users) {
+        if (user.role === 'student' && memberSet.has(user.id)) {
+          user.teamId = newTeam.id;
+          user.classId = classId;
+          user.section = clsName;
+        }
+      }
+    }
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'teams' });
+    sendJson(res, 201, { success: true, team: newTeam });
+    return true;
+  }
+
+  if ((pathname === '/api/teams/edit' || pathname.startsWith('/api/teams/')) && (method === 'POST' || method === 'PUT')) {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can modify team profiles.' });
+      return true;
+    }
+    const teamId = body.id || pathname.replace('/api/teams/', '').replace('/edit', '').trim();
+    const existing = db.teams.find((t) => t.id === teamId);
+    if (!existing || !body.name) {
+      sendJson(res, 404, { error: 'Team not found or missing team name.' });
+      return true;
+    }
+    existing.name = String(body.name).trim();
+    if (body.classId && db.classes.some((c) => c.id === body.classId)) {
+      existing.classId = String(body.classId);
+    }
+    if (body.description !== undefined) {
+      existing.description = String(body.description).trim();
+    }
+    const clsName = db.classes.find((c) => c.id === existing.classId)?.name || 'Classroom';
+
+    if (Array.isArray(body.memberIds)) {
+      const memberSet = new Set(body.memberIds.map(String));
+      for (const user of db.users) {
+        if (user.role !== 'student') continue;
+        if (memberSet.has(user.id)) {
+          user.teamId = existing.id;
+          user.classId = existing.classId;
+          user.section = clsName;
+        } else if (user.teamId === existing.id) {
+          user.teamId = null;
+        }
+      }
+    }
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'teams' });
+    sendJson(res, 200, { success: true, team: existing });
+    return true;
+  }
+
+  // 6. USERS PROVISIONING & EDIT (Teacher/Admin Only)
+  if (pathname === '/api/users' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can add accounts.' });
+      return true;
+    }
+    if (!body.name || !body.username || !body.password) {
+      sendJson(res, 400, { error: 'Missing required fields (name, username, password).' });
+      return true;
+    }
+    const username = String(body.username).trim();
+    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      sendJson(res, 400, { error: 'Username or Roll Number already exists.' });
+      return true;
+    }
+    const role = body.role === 'teacher' ? 'teacher' : 'student';
+    const classId =
+      role === 'student'
+        ? body.classId && db.classes.some((c) => c.id === body.classId)
+          ? String(body.classId)
+          : db.classes[0]?.id || DEFAULT_CLASS_ID
+        : null;
+    const clsName = classId ? db.classes.find((c) => c.id === classId)?.name || 'Classroom' : 'Faculty Instructor';
+
+    const newUser = {
+      id: body.id || (role === 'teacher' ? 'u-admin-' : 'u-') + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      username,
+      password: String(body.password).trim(),
+      name: String(body.name).trim(),
+      role,
+      roll: role === 'student' ? body.roll || username : undefined,
+      dob: body.dob || undefined,
+      section: clsName,
+      classId,
+      teamId: role === 'student' ? body.teamId || null : null,
+      bio: body.bio ? String(body.bio).trim() : role === 'teacher' ? 'Faculty Instructor' : `Roll No: ${username}`,
+    };
+
+    db.users = [...db.users, newUser];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'users' });
+    sendJson(res, 201, { success: true, user: newUser });
+    return true;
+  }
+
+  if (pathname === '/api/users/edit' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can edit accounts.' });
+      return true;
+    }
+    const target = db.users.find((u) => u.id === String(body.id));
+    if (!target) {
+      sendJson(res, 404, { error: 'User not found.' });
+      return true;
+    }
+    if (body.name) target.name = String(body.name).trim();
+    if (body.username) target.username = String(body.username).trim();
+    if (body.roll !== undefined) target.roll = String(body.roll).trim() || target.roll;
+    if (body.classId !== undefined && target.role === 'student') {
+      target.classId = body.classId || DEFAULT_CLASS_ID;
+      target.section = db.classes.find((c) => c.id === target.classId)?.name || target.section;
+    }
+    if (body.teamId !== undefined && target.role === 'student') {
+      target.teamId = body.teamId || null;
+      if (target.teamId) {
+        const team = db.teams.find((t) => t.id === target.teamId);
+        if (team) {
+          target.classId = team.classId;
+          target.section = db.classes.find((c) => c.id === team.classId)?.name || target.section;
+        }
+      }
+    }
+    if (body.bio !== undefined) target.bio = String(body.bio).trim();
+    if (body.password) target.password = String(body.password).trim();
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'users' });
+    sendJson(res, 200, { success: true, user: target });
+    return true;
+  }
+
+  // 7. ASSIGNMENTS MANAGEMENT (Per Class + Marking Instants + 100% Weightage Validation)
+  if (pathname === '/api/assignments' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can create assignments.' });
+      return true;
+    }
+    if (!body.title || !body.classId) {
+      sendJson(res, 400, { error: 'Assignment title and target Class are required.' });
+      return true;
+    }
+    if (!db.classes.some((c) => c.id === body.classId)) {
+      sendJson(res, 400, { error: 'Selected Class does not exist.' });
+      return true;
+    }
+    const instants = normalizeInstants(body.instants);
+    if (instants.length === 0) {
+      sendJson(res, 400, { error: 'At least one marking instant is required.' });
+      return true;
+    }
+    const totalWeight = getAssignmentTotalWeightage({ instants });
+    if (Math.abs(totalWeight - 100) > 0.05) {
+      sendJson(res, 400, {
+        error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
+      });
+      return true;
+    }
+
+    const newAssignment = {
+      id: body.id || `asgn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      classId: String(body.classId),
+      title: String(body.title).trim(),
+      description: String(body.description || '').trim(),
+      dueDate: String(body.dueDate || ''),
+      allowMediaSubmission: body.allowMediaSubmission !== false,
+      instants,
+      createdBy: requester.id,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.assignments = [newAssignment, ...db.assignments];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
+    sendJson(res, 201, { success: true, assignment: newAssignment });
+    return true;
+  }
+
+  if (pathname === '/api/assignments/edit' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can modify assignments.' });
+      return true;
+    }
+    const existing = db.assignments.find((a) => a.id === String(body.id));
+    if (!existing) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+    if (body.title) existing.title = String(body.title).trim();
+    if (body.description !== undefined) existing.description = String(body.description).trim();
+    if (body.dueDate !== undefined) existing.dueDate = String(body.dueDate);
+    if (body.allowMediaSubmission !== undefined) {
+      existing.allowMediaSubmission = Boolean(body.allowMediaSubmission);
+    }
+    if (body.classId && db.classes.some((c) => c.id === body.classId)) {
+      existing.classId = String(body.classId);
+    }
+    if (Array.isArray(body.instants)) {
+      const instants = normalizeInstants(body.instants);
+      if (instants.length === 0) {
+        sendJson(res, 400, { error: 'At least one marking instant is required.' });
+        return true;
+      }
+      const totalWeight = getAssignmentTotalWeightage({ instants });
+      if (Math.abs(totalWeight - 100) > 0.05) {
+        sendJson(res, 400, {
+          error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
+        });
+        return true;
+      }
+      existing.instants = instants;
+    }
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
+    sendJson(res, 200, { success: true, assignment: existing });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/assignments/') && method === 'DELETE') {
+    const asgnId = pathname.replace('/api/assignments/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can delete assignments.' });
+      return true;
+    }
+    db.assignments = db.assignments.filter((a) => a.id !== asgnId);
+    db.submissions = db.submissions.filter((s) => s.assignmentId !== asgnId);
+    db.evaluations = db.evaluations.filter((e) => e.assignmentId !== asgnId);
+    db.adminComments = db.adminComments.filter((c) => c.assignmentId !== asgnId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
+    sendJson(res, 200, { success: true, id: asgnId });
+    return true;
+  }
+
+  // 8. SUBMISSIONS (Students in matching Class OR Teacher)
+  if (pathname === '/api/submissions' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.submittedBy || body.requesterId);
+    if (!requester) {
+      sendJson(res, 401, { error: 'Authentication required.' });
+      return true;
+    }
+    const assignment = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!assignment) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+    if (requester.role === 'student' && requester.classId !== assignment.classId) {
+      sendJson(res, 403, { error: 'You cannot submit to an assignment outside your enrolled class.' });
+      return true;
+    }
+    if (!body.title) {
+      sendJson(res, 400, { error: 'Submission title is required.' });
+      return true;
+    }
+
+    const submission = {
+      id: body.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      assignmentId: assignment.id,
+      classId: assignment.classId,
+      teamId: body.teamId || requester.teamId || null,
+      submittedBy: requester.id,
+      title: String(body.title).trim(),
+      summary: String(body.summary || '').trim(),
+      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      contributorIds: Array.isArray(body.contributorIds) ? body.contributorIds.map(String) : [requester.id],
+      submittedAt: new Date().toISOString(),
+    };
+
+    db.submissions = [submission, ...db.submissions.filter((s) => s.id !== submission.id)];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'submissions' });
+    sendJson(res, 201, { success: true, submission });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/submissions/') && method === 'DELETE') {
+    const subId = pathname.replace('/api/submissions/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    const sub = db.submissions.find((s) => s.id === subId);
+    if (!requester || !sub) {
+      sendJson(res, 404, { error: 'Submission not found.' });
+      return true;
+    }
+    const canDelete =
+      requester.role === 'teacher' ||
+      sub.submittedBy === requester.id ||
+      (requester.teamId && sub.teamId === requester.teamId);
+    if (!canDelete) {
+      sendJson(res, 403, { error: 'Not authorized to remove this submission.' });
+      return true;
+    }
+    db.submissions = db.submissions.filter((s) => s.id !== subId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'submissions' });
+    sendJson(res, 200, { success: true, id: subId });
+    return true;
+  }
+
+  // 9. EVALUATIONS (Teacher/Admin ONLY)
+  if (pathname === '/api/evaluations/bulk' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can record or modify marks.' });
+      return true;
+    }
+    const assignment = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!assignment) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+
+    const records = Array.isArray(body.records) ? body.records : [];
+    const instantMap = new Map(assignment.instants.map((i) => [i.id, i]));
+    const evalMap = new Map(db.evaluations.map((e) => [e.id, e]));
+    const nowIso = new Date().toISOString();
+
+    for (const rec of records) {
+      const student = db.users.find((u) => u.id === String(rec.studentId) && u.role === 'student');
+      if (!student) continue;
+
+      const evalId = `${assignment.id}::${student.id}`;
+      const existing = evalMap.get(evalId) || {
+        id: evalId,
+        assignmentId: assignment.id,
+        classId: assignment.classId,
+        teamId: student.teamId || null,
+        studentId: student.id,
+        scores: {},
+        adminRemark: '',
+        updatedAt: nowIso,
+      };
+
+      const sanitizedScores = { ...(existing.scores || {}) };
+      if (rec.scores && typeof rec.scores === 'object') {
+        for (const [instantId, scoreObj] of Object.entries(rec.scores)) {
+          const instDef = instantMap.get(instantId);
+          if (!instDef || !scoreObj || typeof scoreObj !== 'object') continue;
+          const rawVal = scoreObj.marks;
+          const hasNum =
+            rawVal !== null &&
+            rawVal !== undefined &&
+            rawVal !== '' &&
+            Number.isFinite(Number(rawVal));
+          const marks = hasNum
+            ? Math.max(0, Math.min(instDef.maxMarks, Number(rawVal)))
+            : null;
+          const completed = Boolean(scoreObj.completed || marks !== null);
+          sanitizedScores[instantId] = {
+            marks,
+            completed,
+            evaluatedAt: completed ? scoreObj.evaluatedAt || nowIso : undefined,
+            evaluatedBy: completed ? requester.id : undefined,
+          };
+        }
+      }
+
+      evalMap.set(evalId, {
+        ...existing,
+        teamId: student.teamId || existing.teamId || null,
+        scores: sanitizedScores,
+        adminRemark: rec.adminRemark !== undefined ? String(rec.adminRemark).trim() : existing.adminRemark,
+        updatedAt: nowIso,
+      });
+    }
+
+    db.evaluations = Array.from(evalMap.values());
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
+    sendJson(res, 200, { success: true, count: records.length });
+    return true;
+  }
+
+  // 10. ADMIN COMMENTS (Strictly Admin/Teacher ONLY — Students cannot post comments!)
+  if (pathname === '/api/admin-comments' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.authorId || body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can post official evaluator comments.' });
+      return true;
+    }
+    if (!body.assignmentId || !body.targetId || !body.content) {
+      sendJson(res, 400, { error: 'Assignment, target, and comment text are required.' });
+      return true;
+    }
+
+    const comment = {
+      id: body.id || `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      assignmentId: String(body.assignmentId),
+      targetType: ['team', 'student', 'submission'].includes(body.targetType) ? body.targetType : 'team',
+      targetId: String(body.targetId),
+      authorId: requester.id,
+      authorName: requester.name,
+      content: String(body.content).trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    db.adminComments = [comment, ...db.adminComments];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'adminComments' });
+    sendJson(res, 201, { success: true, comment });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/admin-comments/') && method === 'DELETE') {
+    const cmtId = pathname.replace('/api/admin-comments/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can delete evaluator comments.' });
+      return true;
+    }
+    db.adminComments = db.adminComments.filter((c) => c.id !== cmtId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'adminComments' });
+    sendJson(res, 200, { success: true, id: cmtId });
+    return true;
+  }
+
+  // 11. AI ACADEMIC ASSISTANT ENDPOINT
+  if (pathname === '/api/assistant/query' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester) {
+      sendJson(res, 401, { error: 'Authentication required to query the TeamIn AI Assistant.' });
+      return true;
+    }
+    const result = await queryAcademicAssistant(db, requester, body.query);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // 12. GOOGLE DRIVE DIRECT / CHUNKED UPLOAD & MEDIA STREAMING
+  if (pathname === '/api/upload/init' && method === 'POST') {
+    try {
+      if (!isGDriveConfigured()) {
+        sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+        return true;
+      }
+      const body = await parseJsonBody(req);
+      const { filename, mimeType, fileSize } = body;
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      const clientOrigin =
+        req.headers.origin || (req.headers.host ? `${proto}://${req.headers.host}` : undefined);
+      const session = await initResumableUploadSession({
+        filename: filename || `teamin-media-${Date.now()}`,
+        mimeType: mimeType || 'application/octet-stream',
+        fileSize: Number(fileSize) || 0,
+        clientOrigin,
+      });
+      sendJson(res, 200, {
+        success: true,
+        uploadId: session.uploadId,
+        uploadUri: session.uploadUri,
+      });
+      return true;
+    } catch (err) {
+      console.error('[API] Upload init error:', err);
+      sendJson(res, 500, { error: err.message || 'Upload initialization failed' });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/upload/complete' && method === 'POST') {
+    try {
+      if (!isGDriveConfigured()) {
+        sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+        return true;
+      }
+      const body = await parseJsonBody(req);
+      const { fileId, filename, mimeType, uploadId } = body;
+      const result = await finalizeDirectUpload({ fileId, filename, mimeType, uploadId });
+      sendJson(res, 200, {
+        success: true,
+        url: result.directUrl,
+        fileId: result.fileId,
+        name: result.name,
+      });
+      return true;
+    } catch (err) {
+      console.error('[API] Upload finalize error:', err);
+      sendJson(res, 500, { error: err.message || 'Upload finalization failed' });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/upload/chunk' && (method === 'PUT' || method === 'POST')) {
+    try {
+      if (!isGDriveConfigured()) {
+        sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+        return true;
+      }
+      const uploadId = parsedUrl.searchParams.get('uploadId') || '';
+      const start = Number(parsedUrl.searchParams.get('start'));
+      const end = Number(parsedUrl.searchParams.get('end'));
+      const total = Number(parsedUrl.searchParams.get('total'));
+
+      if (!uploadId || Number.isNaN(start) || Number.isNaN(end) || !total || end <= start) {
+        sendJson(res, 400, { error: 'Invalid chunk range parameters' });
+        return true;
+      }
+
+      const chunkBuffer = await parseBinaryBody(req, 10 * 1024 * 1024);
+      const result = await uploadResumableChunk({
+        uploadId,
+        chunkBuffer,
+        start,
+        end,
+        total,
+      });
+
+      if (result.complete) {
+        sendJson(res, 200, {
+          success: true,
+          complete: true,
+          url: result.directUrl,
+          fileId: result.fileId,
+          name: result.name,
+        });
+        return true;
+      }
+      sendJson(res, 200, {
+        success: true,
+        complete: false,
+        uploadedBytes: result.uploadedBytes,
+        totalBytes: result.totalBytes,
+      });
+      return true;
+    } catch (err) {
+      console.error('[API] Chunk upload error:', err);
+      sendJson(res, 500, { error: err.message || 'Chunk upload failed' });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/upload' && method === 'POST') {
+    try {
+      if (!isGDriveConfigured()) {
+        sendJson(res, 503, { error: '5TB Google Drive storage is not configured on the server.' });
+        return true;
+      }
+      const body = await parseJsonBody(req);
+      const { filename, mimeType, dataBase64 } = body;
+      if (!dataBase64) {
+        sendJson(res, 400, { error: 'Missing dataBase64 payload' });
+        return true;
+      }
+      const cleanBase64 = String(dataBase64).replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(cleanBase64, 'base64');
+      const uploaded = await uploadMediaToGDrive({
+        buffer,
+        filename: filename || `teamin-media-${Date.now()}`,
+        mimeType: mimeType || 'image/jpeg',
+      });
+      sendJson(res, 200, {
+        success: true,
+        url: uploaded.directUrl,
+        fileId: uploaded.fileId,
+        name: uploaded.name,
+      });
+      return true;
+    } catch (err) {
+      console.error('[API] Upload error:', err);
+      sendJson(res, 500, { error: err.message || 'Upload failed' });
+      return true;
+    }
+  }
+
+  if (pathname.startsWith('/api/media/') && method === 'GET') {
+    const fileId = pathname.replace('/api/media/', '').split('?')[0].trim();
+    if (!fileId) {
+      sendJson(res, 400, { error: 'Missing file ID' });
+      return true;
+    }
+    try {
+      const rangeHeader = req.headers.range;
+      const driveRes = await fetchGDriveMediaStream(fileId, rangeHeader);
+      if (!driveRes || !driveRes.ok) {
+        sendJson(res, driveRes ? driveRes.status : 404, { error: 'Media not found on Google Drive' });
+        return true;
+      }
+
+      const status = driveRes.status;
+      const contentType = driveRes.headers.get('content-type') || 'application/octet-stream';
+      const contentLength = driveRes.headers.get('content-length');
+      const contentRange = driveRes.headers.get('content-range');
+
+      const headers = {
+        'Content-Type': contentType,
+        'Access-Control-Allow-Origin': '*',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=86400',
+      };
+      if (contentLength) headers['Content-Length'] = contentLength;
+      if (contentRange) headers['Content-Range'] = contentRange;
+
+      res.writeHead(status, headers);
+      if (driveRes.body) {
+        const reader = driveRes.body.getReader();
+        let closed = false;
+        req.on('close', () => {
+          closed = true;
+          reader.cancel().catch(() => {});
+        });
+
+        const pump = async () => {
+          while (!closed) {
+            const { done, value } = await reader.read();
+            if (done || closed) break;
+            const ok = res.write(value);
+            if (!ok) {
+              await new Promise((resolve) => res.once('drain', resolve));
+            }
+          }
+          if (!res.writableEnded) res.end();
+        };
+        pump().catch(() => {
+          if (!res.writableEnded) res.end();
+        });
+      } else {
+        res.end();
+      }
+      return true;
+    } catch (err) {
+      console.error('[API] Media streaming error:', err);
+      sendJson(res, 500, { error: 'Error streaming media' });
+      return true;
+    }
+  }
+
+  sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+  return true;
+}

@@ -6,35 +6,20 @@ export default {
   ],
   theme: {
     extend: {
-      colors: {
-        neo: {
-          bg: '#FAF7F2',
-          cream: '#F4F0EA',
-          yellow: '#FFE600',
-          mint: '#A3E635',
-          teal: '#2DD4BF',
-          coral: '#FB7185',
-          orange: '#F97316',
-          purple: '#C084FC',
-          purpleDark: '#9333EA',
-          blue: '#38BDF8',
-          pink: '#F472B6',
-          dark: '#121212',
-          gray: '#E2E8F0',
-        }
-      },
-      boxShadow: {
-        'neo-sm': '2px 2px 0px 0px #000000',
-        'neo': '4px 4px 0px 0px #000000',
-        'neo-md': '5px 5px 0px 0px #000000',
-        'neo-lg': '6px 6px 0px 0px #000000',
-        'neo-xl': '8px 8px 0px 0px #000000',
-        'neo-purple': '4px 4px 0px 0px #9333EA',
-        'neo-coral': '4px 4px 0px 0px #BE123C',
-      },
       fontFamily: {
-        sans: ['"Space Grotesk"', 'Inter', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'monospace'],
+        sans: ['"Inter"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+      },
+      colors: {
+        academic: {
+          canvas: '#F6F7F9',
+          surface: '#FFFFFF',
+          ink: '#0F172A',
+          muted: '#475569',
+          border: '#E2E8F0',
+          navy: '#1E3A8A',
+          cobalt: '#1D4ED8',
+        }
       }
     },
   },

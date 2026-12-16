@@ -1,0 +1,503 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Save,
+  CheckCircle2,
+  Clock,
+  FileText,
+  MessageSquarePlus,
+  Send,
+  ChevronDown,
+  ChevronRight,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AdminComment,
+  AppState,
+  Assignment,
+  InstantScoreEntry,
+  Submission,
+  Team,
+  User,
+} from '../types';
+import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
+import { MediaPreview } from './MediaPreview';
+
+interface MatrixEvaluationViewProps {
+  assignment: Assignment;
+  appState: AppState;
+  currentUser: User;
+  onBack: () => void;
+  onOpenTeamProfile: (teamId: string) => void;
+  onSaveBulkEvaluations: (
+    assignmentId: string,
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>
+  ) => Promise<void>;
+  onPostAdminComment: (payload: {
+    assignmentId: string;
+    targetType: 'team' | 'student' | 'submission';
+    targetId: string;
+    content: string;
+  }) => Promise<void>;
+  onDeleteAdminComment: (commentId: string) => Promise<void>;
+}
+
+export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
+  assignment,
+  appState,
+  onBack,
+  onOpenTeamProfile,
+  onSaveBulkEvaluations,
+  onPostAdminComment,
+  onDeleteAdminComment,
+}) => {
+  const cls = appState.classes.find((c) => c.id === assignment.classId);
+  const classTeams = appState.teams.filter((t) => t.classId === assignment.classId);
+  const classStudents = appState.users.filter(
+    (u) => u.role === 'student' && u.classId === assignment.classId
+  );
+  const unassignedStudents = classStudents.filter(
+    (s) => !s.teamId || !classTeams.some((t) => t.id === s.teamId)
+  );
+
+  // Local uncommitted score edits layered over server evaluation records
+  const [localEdits, setLocalEdits] = useState<Record<string, Record<string, InstantScoreEntry>>>({});
+  const [saving, setSaving] = useState(false);
+  const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
+  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const [filterTeamId, setFilterTeamId] = useState<string>('ALL');
+
+  const dirtyStudentIds = Object.keys(localEdits);
+
+  const getStudentEffectiveScores = (studentId: string): Record<string, InstantScoreEntry> => {
+    const serverEv = appState.evaluations.find(
+      (e) => e.assignmentId === assignment.id && e.studentId === studentId
+    );
+    return {
+      ...(serverEv?.scores || {}),
+      ...(localEdits[studentId] || {}),
+    };
+  };
+
+  const handleMarkChange = (studentId: string, instantId: string, maxMarks: number, rawStr: string) => {
+    setLocalEdits((prev) => {
+      const current = getStudentEffectiveScores(studentId);
+      const updated = { ...current, ...(prev[studentId] || {}) };
+      if (rawStr === '') {
+        updated[instantId] = { marks: null, completed: false };
+      } else {
+        const parsed = Number(rawStr);
+        const clamped = Number.isFinite(parsed)
+          ? Math.max(0, Math.min(maxMarks, parsed))
+          : null;
+        updated[instantId] = {
+          marks: clamped,
+          completed: clamped !== null,
+        };
+      }
+      return { ...prev, [studentId]: updated };
+    });
+  };
+
+  const handleToggleCompleted = (studentId: string, instantId: string) => {
+    setLocalEdits((prev) => {
+      const base = { ...getStudentEffectiveScores(studentId), ...(prev[studentId] || {}) };
+      const cur = base[instantId] || { marks: null, completed: false };
+      const nextCompleted = !cur.completed;
+      base[instantId] = {
+        marks: nextCompleted ? cur.marks : null,
+        completed: nextCompleted,
+      };
+      return { ...prev, [studentId]: base };
+    });
+  };
+
+  const handleSaveAll = async () => {
+    const targetIds = dirtyStudentIds.length > 0 ? dirtyStudentIds : classStudents.map((s) => s.id);
+    if (targetIds.length === 0) return;
+    setSaving(true);
+    try {
+      await onSaveBulkEvaluations(
+        assignment.id,
+        targetIds.map((studentId) => ({
+          studentId,
+          scores: getStudentEffectiveScores(studentId),
+        }))
+      );
+      setLocalEdits({});
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitComment = async (teamId: string) => {
+    const content = (commentInputs[teamId] || '').trim();
+    if (!content) return;
+    await onPostAdminComment({
+      assignmentId: assignment.id,
+      targetType: 'team',
+      targetId: teamId,
+      content,
+    });
+    setCommentInputs((prev) => ({ ...prev, [teamId]: '' }));
+  };
+
+  const renderMemberRow = (student: User) => {
+    const scores = getStudentEffectiveScores(student.id);
+    const evalSummary = computeStudentAssignmentEvaluation(assignment, { scores });
+    const isDirty = Boolean(localEdits[student.id]);
+
+    return (
+      <tr key={student.id} className={`border-b border-slate-100 hover:bg-slate-50/70 ${isDirty ? 'bg-amber-50/40' : ''}`}>
+        <td className="px-4 py-2.5 whitespace-nowrap">
+          <div className="font-mono text-xs text-slate-500">{student.roll || student.username}</div>
+          <div className="text-sm font-medium text-slate-900">{student.name}</div>
+        </td>
+        {assignment.instants.map((inst) => {
+          const entry = scores[inst.id];
+          const valStr =
+            entry && entry.marks !== null && entry.marks !== undefined ? String(entry.marks) : '';
+          const isDone = Boolean(entry && (entry.completed || valStr !== ''));
+          return (
+            <td key={inst.id} className="px-3 py-2.5 text-center">
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={inst.maxMarks}
+                  step="0.5"
+                  value={valStr}
+                  placeholder="—"
+                  onChange={(e) => handleMarkChange(student.id, inst.id, inst.maxMarks, e.target.value)}
+                  className="w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleToggleCompleted(student.id, inst.id)}
+                  title={isDone ? 'Completed (Click to mark pending)' : 'Pending (Click to mark complete)'}
+                  className={`p-1 rounded border transition-colors ${
+                    isDone
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-600'
+                  }`}
+                >
+                  {isDone ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </td>
+          );
+        })}
+        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+          <span className="text-sm font-semibold text-slate-900">{evalSummary.weightedTotal}</span>
+          <span className="text-xs text-slate-400"> / 100</span>
+        </td>
+        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium border ${
+              evalSummary.status === 'completed'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : evalSummary.status === 'in_progress'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-slate-100 text-slate-600 border-slate-200'
+            }`}
+          >
+            {evalSummary.completedCount}/{evalSummary.totalInstants} Done
+          </span>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderTeamBlock = (team: Team) => {
+    const members = classStudents.filter((s) => s.teamId === team.id);
+    const teamTotal = round2(
+      members.reduce((sum, m) => {
+        const ev = computeStudentAssignmentEvaluation(assignment, {
+          scores: getStudentEffectiveScores(m.id),
+        });
+        return sum + ev.weightedTotal;
+      }, 0)
+    );
+    const teamMax = members.length * 100;
+    const teamSubs: Submission[] = appState.submissions.filter(
+      (s) => s.assignmentId === assignment.id && s.teamId === team.id
+    );
+    const teamComments: AdminComment[] = appState.adminComments.filter(
+      (c) => c.assignmentId === assignment.id && c.targetType === 'team' && c.targetId === team.id
+    );
+    const isSubOpen = expandedSubs[team.id] ?? teamSubs.length > 0;
+
+    return (
+      <div key={team.id} className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+        {/* Team Header */}
+        <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenTeamProfile(team.id)}
+                className="text-base font-semibold text-slate-900 hover:text-blue-800 hover:underline text-left"
+              >
+                {team.name}
+              </button>
+              <span className="px-2 py-0.5 text-[11px] font-medium bg-white border border-slate-300 text-slate-700 rounded">
+                {cls?.name || 'Class'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {members.length} Member(s) • {teamSubs.length} Deliverable Submission(s)
+            </p>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <div className="text-right">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                Team Assignment Total (Sum)
+              </div>
+              <div className="text-lg font-mono font-bold text-slate-900 tabular-nums">
+                {teamTotal} <span className="text-xs font-normal text-slate-500">/ {teamMax}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Member Matrix Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50/50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th className="px-4 py-2.5">Student / Roll No</th>
+                {assignment.instants.map((inst) => (
+                  <th key={inst.id} className="px-3 py-2.5 text-center whitespace-nowrap">
+                    <div>{inst.name}</div>
+                    <div className="font-mono text-[10px] font-normal text-slate-400">
+                      Max {inst.maxMarks} • Wt {inst.weightage}%
+                    </div>
+                  </th>
+                ))}
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Member Total</th>
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Progress</th>
+              </tr>
+            </thead>
+            <tbody>
+              {members.length === 0 ? (
+                <tr>
+                  <td colSpan={assignment.instants.length + 3} className="px-4 py-6 text-center text-xs text-slate-500">
+                    No students assigned to this team yet.
+                  </td>
+                </tr>
+              ) : (
+                members.map(renderMemberRow)
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Submissions Accordion + Admin-Only Evaluator Comments */}
+        <div className="border-t border-slate-200 bg-slate-50/40 px-5 py-3 space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setExpandedSubs((p) => ({ ...p, [team.id]: !isSubOpen }))}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-950"
+            >
+              {isSubOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              <FileText className="w-3.5 h-3.5" />
+              <span>Submitted Deliverables ({teamSubs.length})</span>
+            </button>
+          </div>
+
+          {isSubOpen && (
+            <div className="space-y-3">
+              {teamSubs.length === 0 ? (
+                <div className="text-xs text-slate-500 italic py-2">
+                  No media or files submitted by this team yet.
+                </div>
+              ) : (
+                teamSubs.map((sub) => {
+                  const submitter = appState.users.find((u) => u.id === sub.submittedBy);
+                  return (
+                    <div key={sub.id} className="bg-white border border-slate-200 rounded-md p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold text-slate-900">{sub.title}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Submitted by {submitter?.name || 'Member'} on{' '}
+                            {new Date(sub.submittedAt).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                      {sub.summary && <p className="text-xs text-slate-700">{sub.summary}</p>}
+                      {sub.attachments.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                          {sub.attachments.map((att) => (
+                            <MediaPreview key={att.id} attachment={att} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Admin-Only Official Evaluator Comment Bar */}
+          <div className="pt-2 border-t border-slate-200/80 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Official Faculty Evaluation Comments (Visible to Team Read-Only)</span>
+            </div>
+
+            {teamComments.length > 0 && (
+              <div className="space-y-1.5">
+                {teamComments.map((cmt) => (
+                  <div
+                    key={cmt.id}
+                    className="flex items-start justify-between gap-2 bg-white border border-slate-200 rounded px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-slate-900">{cmt.authorName}: </span>
+                      <span className="text-slate-700">{cmt.content}</span>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {new Date(cmt.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteAdminComment(cmt.id)}
+                      className="text-slate-400 hover:text-rose-600 p-1"
+                      title="Delete official remark"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={commentInputs[team.id] || ''}
+                onChange={(e) => setCommentInputs((p) => ({ ...p, [team.id]: e.target.value }))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSubmitComment(team.id);
+                }}
+                placeholder="Write official faculty remark for this team (only admin can comment)..."
+                className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+              <button
+                type="button"
+                onClick={() => handleSubmitComment(team.id)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Post Remark</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const visibleTeams =
+    filterTeamId === 'ALL' ? classTeams : classTeams.filter((t) => t.id === filterTeamId);
+
+  return (
+    <div className="space-y-5">
+      {/* Top Evaluation Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm flex flex-wrap items-center justify-between gap-4 sticky top-16 z-20">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="p-2 border border-slate-200 rounded-md hover:bg-slate-50 text-slate-700"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-lg font-semibold text-slate-900 truncate">{assignment.title}</h1>
+              <span className="px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-800 border border-slate-200 rounded">
+                {cls?.name || 'Class'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Rubric Weightages (100%):{' '}
+              {assignment.instants.map((i) => `${i.name} ${i.maxMarks}m (${i.weightage}%)`).join(' • ')}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <select
+            value={filterTeamId}
+            onChange={(e) => setFilterTeamId(e.target.value)}
+            className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="ALL">All Teams ({classTeams.length})</option>
+            {classTeams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            disabled={saving}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md transition-colors ${
+              dirtyStudentIds.length > 0
+                ? 'bg-blue-900 hover:bg-blue-800 text-white'
+                : 'bg-slate-900 hover:bg-slate-800 text-white'
+            }`}
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>
+              {saving
+                ? 'Saving...'
+                : dirtyStudentIds.length > 0
+                ? `Save ${dirtyStudentIds.length} Modified Record(s)`
+                : 'Save Evaluation Matrix'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Team Matrices */}
+      <div className="space-y-5">
+        {visibleTeams.map(renderTeamBlock)}
+
+        {filterTeamId === 'ALL' && unassignedStudents.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+            <div className="px-5 py-3 bg-amber-50/70 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Unassigned Students in {cls?.name} ({unassignedStudents.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                    <th className="px-4 py-2">Student / Roll No</th>
+                    {assignment.instants.map((inst) => (
+                      <th key={inst.id} className="px-3 py-2 text-center">
+                        {inst.name} (/{inst.maxMarks})
+                      </th>
+                    ))}
+                    <th className="px-4 py-2 text-right">Total</th>
+                    <th className="px-4 py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody>{unassignedStudents.map(renderMemberRow)}</tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

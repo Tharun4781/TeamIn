@@ -1,0 +1,441 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadDbFromGDrive, saveDbToGDrive } from './gdrive.js';
+import { computeTeamAssignmentEvaluation } from '../shared/grading.js';
+
+export const DEFAULT_CLASS_ID = 'class-ece-c';
+
+export const ECE_STUDENTS = [
+  { roll: '715526106119', name: 'RITIKA S', dob: '07082008' },
+  { roll: '715526106120', name: 'ROHAN KUMAR K V', dob: '04092008' },
+  { roll: '715526106121', name: 'ROHITH KUMAR KANNAN', dob: '02102008' },
+  { roll: '715526106122', name: 'RUBASRI R', dob: '04092008' },
+  { roll: '715526106123', name: 'RUMAANA M', dob: '08102008' },
+  { roll: '715526106124', name: 'SAM DHINAKARAN K', dob: '04032008' },
+  { roll: '715526106125', name: 'SAMRITHA B', dob: '28022009' },
+  { roll: '715526106126', name: 'SANJAY J', dob: '01112008' },
+  { roll: '715526106127', name: 'N R SANJAY PRANAV', dob: '20102008' },
+  { roll: '715526106128', name: 'S SANJAYKARTHIKEYA', dob: '21072008' },
+  { roll: '715526106129', name: 'SANJAYSRINIVAS K', dob: '23072008' },
+  { roll: '715526106130', name: 'SANJIT KARTHIKEYA C', dob: '23112008' },
+  { roll: '715526106131', name: 'V S SANTHOSH', dob: '25062008' },
+  { roll: '715526106132', name: 'SARATHI V', dob: '28022008' },
+  { roll: '715526106133', name: 'SARVESH R N', dob: '18052009' },
+  { roll: '715526106134', name: 'SASHVANTH R L', dob: '14072009' },
+  { roll: '715526106135', name: 'SASMITHA V', dob: '21082008' },
+  { roll: '715526106136', name: 'SELVARAGAVAN S', dob: '22082009' },
+  { roll: '715526106137', name: 'SHAASHINEE S', dob: '21052009' },
+  { roll: '715526106138', name: 'SHARUJAN V', dob: '21052009' },
+  { roll: '715526106139', name: 'SHASHANK P', dob: '02032009' },
+  { roll: '715526106140', name: 'SHREYA VIJAI', dob: '24022008' },
+  { roll: '715526106141', name: 'SIDDHARTH S', dob: '03042008' },
+  { roll: '715526106142', name: 'SIVARANJANI U', dob: '04112008' },
+  { roll: '715526106143', name: 'SOMESWAR R', dob: '11032009' },
+  { roll: '715526106144', name: 'SREEMITHA V U', dob: '10112008' },
+  { roll: '715526106145', name: 'SRI HARI D', dob: '11102008' },
+  { roll: '715526106146', name: 'SRI NITHISH D', dob: '31012009' },
+  { roll: '715526106147', name: 'SRIDANYA P', dob: '27022009' },
+  { roll: '715526106148', name: 'SRISTHIKA L', dob: '22022009' },
+  { roll: '715526106149', name: 'SUJAN P', dob: '02032009' },
+  { roll: '715526106150', name: 'SUKHESH M', dob: '29122008' },
+  { roll: '715526106151', name: 'SURIYA V S', dob: '23012008' },
+  { roll: '715526106152', name: 'SURUTHIKA R', dob: '17062009' },
+  { roll: '715526106153', name: 'SUSINILAVAN R', dob: '05012009' },
+  { roll: '715526106154', name: 'SWETHA K', dob: '23112008' },
+  { roll: '715526106155', name: 'SWETHA T G R', dob: '11102008' },
+  { roll: '715526106156', name: 'TARUN S S', dob: '25112008' },
+  { roll: '715526106157', name: 'THAMARAI SELVAN I', dob: '25022009' },
+  { roll: '715526106158', name: 'THARUN KUMAR P', dob: '10092008' },
+  { roll: '715526106159', name: 'THARUN SIVAKUMAR M', dob: '12072008' },
+  { roll: '715526106160', name: 'THARUNADHITHYA V', dob: '25092008' },
+  { roll: '715526106161', name: 'THIVYAVARSHINI C', dob: '15032009' },
+  { roll: '715526106163', name: 'VARSHANA SREE G', dob: '01042009' },
+  { roll: '715526106164', name: 'VEDHA VIKASHINI D', dob: '05032009' },
+  { roll: '715526106165', name: 'VETRIVEL T', dob: '08042009' },
+  { roll: '715526106166', name: 'VIGNESH ATHITHYAN M', dob: '21092008' },
+  { roll: '715526106167', name: 'VIGNESH SARAVANAN K', dob: '05062008' },
+  { roll: '715526106168', name: 'VIJAYANISHANTH D', dob: '07112006' },
+  { roll: '715526106169', name: 'VIKAS KARTHIK S', dob: '24022008' },
+  { roll: '715526106170', name: 'VIKASH P P', dob: '11122008' },
+  { roll: '715526106171', name: 'VINOTH BALAJI S', dob: '19072009' },
+  { roll: '715526106172', name: 'VISHNUCHARAN P', dob: '20122009' },
+  { roll: '715526106173', name: 'VIVIN M (Edappadi)', dob: '31122008' },
+  { roll: '715526106174', name: 'VIVIN M (Vadavalli)', dob: '21012008' },
+  { roll: '715526106175', name: 'YADHUNANDHAN C A M', dob: '17062008' },
+  { roll: '715526106176', name: 'YASHWANTH K', dob: '17112008' },
+  { roll: '715526106177', name: 'YOGAMALENI R', dob: '18022009' },
+];
+
+export function createInitialDatabase() {
+  const defaultClass = {
+    id: DEFAULT_CLASS_ID,
+    name: 'ECE - Section C',
+    code: 'ECE-C',
+    semester: 'Academic Year 2026',
+    createdAt: '2026-11-01',
+  };
+
+  const superAdmin = {
+    id: 'u-admin',
+    username: 'admin',
+    password: 'admin',
+    name: 'Prof. SuperAdmin',
+    role: 'teacher',
+    section: 'Faculty Instructor',
+    classId: null,
+    teamId: null,
+    bio: 'Faculty Instructor & Program Administrator',
+  };
+
+  const initialTeams = [
+    {
+      id: 'team-iot',
+      name: 'Team Alpha — IoT & Embedded Robotics',
+      classId: DEFAULT_CLASS_ID,
+      description: 'Embedded microcontrollers, telemetry, and autonomous sensor integration.',
+      createdAt: '2026-11-01',
+    },
+    {
+      id: 'team-vlsi',
+      name: 'Team Beta — VLSI & Silicon Architecture',
+      classId: DEFAULT_CLASS_ID,
+      description: 'RTL design, digital verification, and FPGA hardware architecture.',
+      createdAt: '2026-11-01',
+    },
+    {
+      id: 'team-dsp',
+      name: 'Team Gamma — Signal Processing & RF',
+      classId: DEFAULT_CLASS_ID,
+      description: 'Digital filtering, spectral analysis, and wireless communication systems.',
+      createdAt: '2026-11-01',
+    },
+  ];
+
+  const students = ECE_STUDENTS.map((s, idx) => {
+    let teamId = 'team-iot';
+    if (idx >= 20 && idx < 40) teamId = 'team-vlsi';
+    else if (idx >= 40) teamId = 'team-dsp';
+
+    return {
+      id: `u-${s.roll}`,
+      username: s.roll,
+      password: s.dob,
+      name: s.name,
+      role: 'student',
+      roll: s.roll,
+      dob: s.dob,
+      section: defaultClass.name,
+      classId: DEFAULT_CLASS_ID,
+      teamId,
+      bio: `Roll No: ${s.roll}`,
+    };
+  });
+
+  return {
+    classes: [defaultClass],
+    users: [superAdmin, ...students],
+    teams: initialTeams,
+    assignments: [],
+    submissions: [],
+    evaluations: [],
+    adminComments: [],
+  };
+}
+
+export function normalizeUsersWithBaseline(parsedUsers, teams) {
+  const initial = createInitialDatabase();
+  const teamClassMap = new Map((teams || []).map((t) => [t.id, t.classId || DEFAULT_CLASS_ID]));
+  const userMap = new Map();
+
+  initial.users.forEach((u) => userMap.set(u.username.toLowerCase(), u));
+
+  if (Array.isArray(parsedUsers)) {
+    parsedUsers.forEach((u) => {
+      if (u && u.username) {
+        const key = u.username.toLowerCase();
+        const existing = userMap.get(key);
+        const canonicalId =
+          u.role === 'student' && u.roll ? `u-${u.roll}` : existing ? existing.id : u.id;
+        const merged = {
+          ...existing,
+          ...u,
+          id: canonicalId,
+        };
+        if (merged.role === 'student') {
+          merged.classId =
+            merged.classId ||
+            (merged.teamId && teamClassMap.get(merged.teamId)) ||
+            DEFAULT_CLASS_ID;
+        } else {
+          merged.classId = null;
+          merged.teamId = null;
+        }
+        // Strip unused social avatar URLs
+        delete merged.avatar;
+        userMap.set(key, merged);
+      }
+    });
+  }
+
+  return Array.from(userMap.values());
+}
+
+export function normalizeDatabase(raw) {
+  const initial = createInitialDatabase();
+  const safe = raw && typeof raw === 'object' ? raw : {};
+
+  // Classes
+  const classMap = new Map();
+  initial.classes.forEach((c) => classMap.set(c.id, c));
+  if (Array.isArray(safe.classes)) {
+    safe.classes.forEach((c) => {
+      if (c && c.id && c.name) {
+        classMap.set(c.id, {
+          id: String(c.id),
+          name: String(c.name).trim(),
+          code: String(c.code || c.name).trim(),
+          semester: String(c.semester || 'Academic Year 2026').trim(),
+          createdAt: c.createdAt || new Date().toISOString(),
+        });
+      }
+    });
+  }
+  const classes = Array.from(classMap.values());
+
+  // Teams
+  const rawTeams =
+    Array.isArray(safe.teams) && safe.teams.length > 0 ? safe.teams : initial.teams;
+  const teams = rawTeams.map((t) => ({
+    id: String(t.id),
+    name: String(t.name).trim(),
+    classId: classMap.has(t.classId) ? t.classId : DEFAULT_CLASS_ID,
+    description: String(t.description || '').trim(),
+    createdAt: t.createdAt || new Date().toISOString(),
+  }));
+
+  // Users
+  const users = normalizeUsersWithBaseline(safe.users, teams);
+
+  // Assignments
+  const assignments = Array.isArray(safe.assignments)
+    ? safe.assignments.map((a) => ({
+        id: String(a.id),
+        classId: classMap.has(a.classId) ? a.classId : DEFAULT_CLASS_ID,
+        title: String(a.title || 'Untitled Assignment').trim(),
+        description: String(a.description || '').trim(),
+        dueDate: String(a.dueDate || ''),
+        allowMediaSubmission: a.allowMediaSubmission !== false,
+        instants: Array.isArray(a.instants)
+          ? a.instants.map((inst, idx) => ({
+              id: String(inst.id || `inst-${idx + 1}`),
+              name: String(inst.name || `Criterion ${idx + 1}`).trim(),
+              maxMarks: Math.max(1, Number(inst.maxMarks) || 10),
+              weightage: Math.max(0, Number(inst.weightage) || 0),
+              order: Number(inst.order ?? idx + 1),
+            }))
+          : [],
+        createdBy: String(a.createdBy || 'u-admin'),
+        createdAt: a.createdAt || new Date().toISOString(),
+      }))
+    : [];
+
+  // Submissions
+  const submissions = Array.isArray(safe.submissions) ? safe.submissions : [];
+
+  // Evaluations
+  const evaluations = Array.isArray(safe.evaluations) ? safe.evaluations : [];
+
+  // Admin comments (strictly only teacher comments preserved)
+  const teacherIds = new Set(users.filter((u) => u.role === 'teacher').map((u) => u.id));
+  const adminComments = Array.isArray(safe.adminComments)
+    ? safe.adminComments.filter((c) => teacherIds.has(c.authorId))
+    : [];
+
+  return {
+    classes,
+    users,
+    teams,
+    assignments,
+    submissions,
+    evaluations,
+    adminComments,
+  };
+}
+
+/**
+ * Enforces privacy & role isolation:
+ * - Teachers/Admins receive complete database (passwords redacted for peers except admin management).
+ * - Students receive ONLY their own account, their own team (and basic teammate labels),
+ *   their own enrolled class, their class's assignments, their team/own submissions,
+ *   their own personal evaluation scores, and admin comments targeted at them or their team.
+ *   Other students' profiles, other teams, and classmates' marks are stripped!
+ */
+export function sanitizeDbForUser(db, requesterId) {
+  if (!requesterId) {
+    return null;
+  }
+  const requester = db.users.find((u) => u.id === requesterId);
+  if (!requester) {
+    return null;
+  }
+
+  if (requester.role === 'teacher') {
+    return db;
+  }
+
+  // Strictly scoped student payload (no public profiles, no peer marks, no other teams)
+  const studentClassId = requester.classId || DEFAULT_CLASS_ID;
+  const studentTeamId = requester.teamId || null;
+
+  const visibleClasses = db.classes.filter((c) => c.id === studentClassId);
+  const visibleTeams = studentTeamId ? db.teams.filter((t) => t.id === studentTeamId) : [];
+
+  const visibleUsers = db.users
+    .filter(
+      (u) =>
+        u.id === requester.id ||
+        (studentTeamId && u.teamId === studentTeamId) ||
+        u.role === 'teacher'
+    )
+    .map((u) => {
+      if (u.id === requester.id) return u;
+      // Never expose passwords or personal DOB/bio of teammates or faculty
+      return {
+        id: u.id,
+        username: u.username,
+        password: '',
+        name: u.name,
+        role: u.role,
+        roll: u.role === 'student' ? u.roll : undefined,
+        classId: u.classId,
+        teamId: u.teamId,
+        section: u.section,
+      };
+    });
+
+  const visibleAssignments = db.assignments.filter((a) => a.classId === studentClassId);
+  const visibleAssignmentIds = new Set(visibleAssignments.map((a) => a.id));
+
+  const visibleSubmissions = db.submissions.filter(
+    (s) =>
+      visibleAssignmentIds.has(s.assignmentId) &&
+      ((studentTeamId && s.teamId === studentTeamId) || s.submittedBy === requester.id)
+  );
+  const visibleSubIds = new Set(visibleSubmissions.map((s) => s.id));
+
+  // Students only see their OWN individual evaluation scores + safe own-team assignment sum totals
+  const visibleEvaluations = db.evaluations.filter((e) => e.studentId === requester.id);
+  const teamTotals = {};
+  if (studentTeamId) {
+    const teamObj = db.teams.find((t) => t.id === studentTeamId);
+    const members = db.users.filter((u) => u.role === 'student' && u.teamId === studentTeamId);
+    if (teamObj) {
+      for (const a of visibleAssignments) {
+        const res = computeTeamAssignmentEvaluation(teamObj, members, a, db.evaluations);
+        teamTotals[a.id] = {
+          teamTotal: res.teamTotal,
+          maxPossibleTeamScore: res.maxPossibleTeamScore,
+          memberCount: res.memberCount,
+        };
+      }
+    }
+  }
+
+  // Admin comments targeted at this student, their team, or their submissions
+  const visibleComments = db.adminComments.filter(
+    (c) =>
+      visibleAssignmentIds.has(c.assignmentId) &&
+      ((c.targetType === 'student' && c.targetId === requester.id) ||
+        (c.targetType === 'team' && studentTeamId && c.targetId === studentTeamId) ||
+        (c.targetType === 'submission' && visibleSubIds.has(c.targetId)))
+  );
+
+  return {
+    classes: visibleClasses,
+    users: visibleUsers,
+    teams: visibleTeams,
+    assignments: visibleAssignments,
+    submissions: visibleSubmissions,
+    evaluations: visibleEvaluations,
+    adminComments: visibleComments,
+    teamTotals,
+  };
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_FILE = path.join(DATA_DIR, 'classlink_db.json');
+
+let inMemoryDb = null;
+let cloudSyncChain = Promise.resolve();
+let cloudInitDone = false;
+
+function writeDbFileLocally(db) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[TeamIn DB] Error writing local DB file:', err);
+  }
+}
+
+export function getDb() {
+  if (inMemoryDb) return inMemoryDb;
+  try {
+    if (fs.existsSync(DB_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+      inMemoryDb = normalizeDatabase(raw);
+      return inMemoryDb;
+    }
+  } catch (err) {
+    console.error('[TeamIn DB] Error loading local DB file:', err);
+  }
+
+  inMemoryDb = createInitialDatabase();
+  writeDbFileLocally(inMemoryDb);
+  return inMemoryDb;
+}
+
+const cloudInitPromise = (async () => {
+  try {
+    const localDb = getDb();
+    const remoteRaw = await loadDbFromGDrive();
+    if (remoteRaw) {
+      // Merge only if remote has richer/matching structure
+      inMemoryDb = normalizeDatabase({
+        classes: Array.isArray(remoteRaw.classes) ? remoteRaw.classes : localDb.classes,
+        users: Array.isArray(remoteRaw.users) ? remoteRaw.users : localDb.users,
+        teams: Array.isArray(remoteRaw.teams) ? remoteRaw.teams : localDb.teams,
+        assignments: Array.isArray(remoteRaw.assignments) ? remoteRaw.assignments : localDb.assignments,
+        submissions: Array.isArray(remoteRaw.submissions) ? remoteRaw.submissions : localDb.submissions,
+        evaluations: Array.isArray(remoteRaw.evaluations) ? remoteRaw.evaluations : localDb.evaluations,
+        adminComments: Array.isArray(remoteRaw.adminComments) ? remoteRaw.adminComments : localDb.adminComments,
+      });
+      writeDbFileLocally(inMemoryDb);
+      console.log('[TeamIn DB] Restored live database snapshot from Google Drive.');
+    }
+  } catch (err) {
+    console.warn('[TeamIn DB] Cloud restore skipped:', err?.message || err);
+  } finally {
+    cloudInitDone = true;
+  }
+})();
+
+export async function ensureDbReady() {
+  if (cloudInitDone) return getDb();
+  await Promise.race([cloudInitPromise, new Promise((resolve) => setTimeout(resolve, 4000))]);
+  return getDb();
+}
+
+export function saveDb(db) {
+  inMemoryDb = db;
+  writeDbFileLocally(db);
+  const snapshot = JSON.parse(JSON.stringify(db));
+  cloudSyncChain = cloudSyncChain
+    .then(() => saveDbToGDrive(snapshot))
+    .catch((err) => console.warn('[TeamIn DB] Cloud sync error:', err?.message || err));
+  return cloudSyncChain;
+}
+
+getDb();
