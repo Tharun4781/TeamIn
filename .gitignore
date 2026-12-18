@@ -21,6 +21,7 @@ classlink.html
 
 # Secrets and Credentials
 server/gdrive-*.json
+data/ai-config.json
 *.env*
 .env
 

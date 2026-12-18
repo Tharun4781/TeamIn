@@ -130,7 +130,7 @@ export interface AssistantResponsePayload {
   summaryStats?: Array<{ label: string; value: string | number; tone?: 'neutral' | 'success' | 'warning' | 'danger' }>;
   rows?: AssistantTableRow[];
   columns?: Array<{ key: keyof AssistantTableRow; label: string }>;
-  poweredBy: 'TeamIn Academic Engine' | 'TeamIn AI (Gemini + Live DB)';
+  poweredBy: string;
 }
 
 export interface ToastMessage {

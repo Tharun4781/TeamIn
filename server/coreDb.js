@@ -3,6 +3,36 @@ import path from 'node:path';
 import { loadDbFromGDrive, saveDbToGDrive } from './gdrive.js';
 import { computeTeamAssignmentEvaluation } from '../shared/grading.js';
 
+// Load local .env / import.env variables cleanly if not already present in process.env
+function loadLocalEnvFiles() {
+  const candidates = ['.env.local', '.env', 'import.env'];
+  for (const filename of candidates) {
+    const filePath = path.resolve(process.cwd(), filename);
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const content = fs.readFileSync(filePath, 'utf-8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eqIdx = line.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        let val = line.slice(eqIdx + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        if (key && !(key in process.env)) {
+          process.env[key] = val;
+        }
+      }
+    } catch {
+      // ignore env read errors
+    }
+  }
+}
+
+loadLocalEnvFiles();
+
 export const DEFAULT_CLASS_ID = 'class-ece-c';
 
 export const ECE_STUDENTS = [

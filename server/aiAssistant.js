@@ -1,9 +1,86 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   computeStudentAssignmentEvaluation,
   computeTeamAssignmentEvaluation,
   computeTeamCumulativeSummary,
   round2,
 } from '../shared/grading.js';
+
+const AI_CONFIG_FILE = path.resolve(process.cwd(), 'data', 'ai-config.json');
+
+function readStoredAiConfig() {
+  try {
+    if (fs.existsSync(AI_CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AI_CONFIG_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore corrupt config
+  }
+  return {};
+}
+
+export function resolveAiCredentials() {
+  const stored = readStoredAiConfig();
+  const apiKey =
+    process.env.GEMINI_API_KEY ||
+    process.env.GROQ_API_KEY ||
+    process.env.OPENAI_API_KEY ||
+    stored.apiKey ||
+    '';
+
+  let provider = stored.provider || '';
+  if (!provider || apiKey !== stored.apiKey) {
+    if (process.env.GEMINI_API_KEY || apiKey.startsWith('AIza')) provider = 'gemini';
+    else if (process.env.GROQ_API_KEY || apiKey.startsWith('gsk_')) provider = 'groq';
+    else if (process.env.OPENAI_API_KEY || apiKey.startsWith('sk-')) provider = 'openai';
+    else if (apiKey) provider = 'gemini';
+  }
+
+  return {
+    configured: Boolean(apiKey.trim()),
+    provider: apiKey.trim() ? provider : 'offline',
+    apiKey: apiKey.trim(),
+  };
+}
+
+export function getAiConfigStatus() {
+  const { configured, provider, apiKey } = resolveAiCredentials();
+  const maskedKey = apiKey
+    ? `${apiKey.slice(0, 6)}••••${apiKey.slice(-4)}`
+    : '';
+  return {
+    configured,
+    provider,
+    maskedKey,
+  };
+}
+
+export function saveAiConfig({ apiKey, provider }) {
+  const cleanKey = String(apiKey || '').trim();
+  const dir = path.dirname(AI_CONFIG_FILE);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  if (!cleanKey) {
+    if (fs.existsSync(AI_CONFIG_FILE)) fs.unlinkSync(AI_CONFIG_FILE);
+    return getAiConfigStatus();
+  }
+  let detected = provider || '';
+  if (!detected) {
+    if (cleanKey.startsWith('AIza')) detected = 'gemini';
+    else if (cleanKey.startsWith('gsk_')) detected = 'groq';
+    else if (cleanKey.startsWith('sk-')) detected = 'openai';
+    else detected = 'gemini';
+  }
+  fs.writeFileSync(
+    AI_CONFIG_FILE,
+    JSON.stringify({ apiKey: cleanKey, provider: detected, updatedAt: new Date().toISOString() }, null, 2),
+    'utf-8'
+  );
+  return getAiConfigStatus();
+}
 
 function normalizeText(str) {
   return String(str || '')
@@ -46,29 +123,24 @@ function findMatchingClass(query, classes) {
   return null;
 }
 
-function findMatchingTeam(query, teams) {
+function findAllMatchingTeams(query, teams) {
   const qNorm = normalizeText(query);
-  let best = null;
-  let bestScore = 0;
+  const hits = [];
 
   for (const team of teams || []) {
     const tNorm = normalizeText(team.name);
     if (!tNorm) continue;
-    if (qNorm.includes(tNorm)) return team;
-
+    if (qNorm.includes(tNorm)) {
+      hits.push({ team, score: 100 });
+      continue;
+    }
     const tokens = tNorm
       .split(' ')
       .filter((t) => t.length >= 3 && !['team', 'and', 'the', 'for', 'with'].includes(t));
-    let hits = 0;
-    for (const tok of tokens) {
-      if (qNorm.includes(tok)) hits += 1;
-    }
-    if (hits > bestScore) {
-      bestScore = hits;
-      best = team;
-    }
+    const count = tokens.filter((tok) => qNorm.includes(tok)).length;
+    if (count > 0) hits.push({ team, score: count });
   }
-  return bestScore > 0 ? best : null;
+  return hits.sort((a, b) => b.score - a.score).map((h) => h.team);
 }
 
 function findMatchingAssignment(query, assignments, matchedClass) {
@@ -80,8 +152,9 @@ function findMatchingAssignment(query, assignments, matchedClass) {
   const qNorm = normalizeText(query);
   const qCompact = compactText(query);
 
-  // 1. Direct compact/normalized match on title or explicit "assignment N"
-  const numMatch = qCompact.match(/assignment(\d+)/) || qNorm.match(/\b(?:assgn|assign|assignment|task|a)\s*#?\s*(\d+)\b/);
+  const numMatch =
+    qCompact.match(/assignment(\d+)/) ||
+    qNorm.match(/\b(?:assgn|assign|assignment|task|a)\s*#?\s*(\d+)\b/);
   const requestedNumber = numMatch ? Number(numMatch[1]) : null;
 
   for (const a of list) {
@@ -93,7 +166,6 @@ function findMatchingAssignment(query, assignments, matchedClass) {
   }
 
   if (requestedNumber !== null) {
-    // Prefer an assignment whose title explicitly contains "assignment <N>" or "<N>"
     const exactNumInTitle = list.find((a) => {
       const aCompact = compactText(a.title);
       return (
@@ -101,10 +173,8 @@ function findMatchingAssignment(query, assignments, matchedClass) {
         new RegExp(`\\b${requestedNumber}\\b`).test(normalizeText(a.title))
       );
     });
-    if (exactNumInTitle) {
-      return { assignment: exactNumInTitle, requestedNumber };
-    }
-    // Fall back to N-th assignment chronologically only if we didn't specifically search an unmatched class
+    if (exactNumInTitle) return { assignment: exactNumInTitle, requestedNumber };
+
     const sorted = [...list].sort(
       (x, y) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime()
     );
@@ -114,7 +184,6 @@ function findMatchingAssignment(query, assignments, matchedClass) {
     return { assignment: null, requestedNumber };
   }
 
-  // 2. Keyword overlap score
   let best = null;
   let bestScore = 0;
   for (const a of list) {
@@ -137,8 +206,7 @@ function findMatchingInstant(query, instants) {
 
   for (const inst of instants || []) {
     const iNorm = normalizeText(inst.name);
-    if (!iNorm) continue;
-    if (qNorm.includes(iNorm)) return inst;
+    if (iNorm && qNorm.includes(iNorm)) return inst;
   }
 
   for (const inst of instants || []) {
@@ -147,17 +215,13 @@ function findMatchingInstant(query, instants) {
       if (qWords.some((qw) => qw.startsWith(iw.slice(0, 4)) || iw.startsWith(qw.slice(0, 4)))) {
         return inst;
       }
-      // Check synonym groups
       for (const group of Object.values(INSTANT_SYNONYMS)) {
         const instInGroup = group.some((g) => iw.includes(g) || g.includes(iw));
         const queryInGroup = group.some((g) => qWords.some((qw) => qw.includes(g) || g.includes(qw)));
-        if (instInGroup && queryInGroup) {
-          return inst;
-        }
+        if (instInGroup && queryInGroup) return inst;
       }
     }
   }
-
   return null;
 }
 
@@ -166,18 +230,14 @@ function findMatchingStudent(query, users) {
   const qNorm = normalizeText(query);
   const rollMatch = query.match(/\b(\d{6,14})\b/);
   if (rollMatch) {
-    const byRoll = students.find(
-      (s) => s.roll === rollMatch[1] || s.username === rollMatch[1]
-    );
+    const byRoll = students.find((s) => s.roll === rollMatch[1] || s.username === rollMatch[1]);
     if (byRoll) return byRoll;
   }
 
   let best = null;
   let bestHits = 0;
   for (const s of students) {
-    const tokens = normalizeText(s.name)
-      .split(' ')
-      .filter((t) => t.length >= 3);
+    const tokens = normalizeText(s.name).split(' ').filter((t) => t.length >= 3);
     const hits = tokens.filter((t) => qNorm.includes(t)).length;
     if (hits > bestHits) {
       bestHits = hits;
@@ -187,98 +247,227 @@ function findMatchingStudent(query, users) {
   return bestHits > 0 ? best : null;
 }
 
-async function tryGeminiSynthesis({ query, scopedSummaryText, deterministicAnswer }) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `You are TeamIn Academic AI Assistant, an authoritative, formal faculty evaluation analyst.
-Answer the user's question concisely using ONLY the verified database facts provided below. Never invent student names, roll numbers, or scores.
-
-VERIFIED DATABASE SNAPSHOT:
-${scopedSummaryText}
-
-DETERMINISTIC ENGINE PRELIMINARY FINDING:
-${deterministicAnswer}
-
-USER QUESTION:
-${query}
-
-Provide a clear, formal, accurate academic response formatted in concise Markdown.`,
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.15,
-            maxOutputTokens: 700,
-          },
-        }),
-      }
-    );
-
-    if (!res.ok) return null;
-    const json = await res.json();
-    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    return text ? String(text).trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function buildCompactContextForLlm(db, requester) {
+/**
+ * Full-app live context serializer for genuine conversational LLM reasoning.
+ * Enforces strict role scoping (teachers see all students/teams/scores; students only see own records).
+ */
+function buildFullAppContextForAi(db, requester) {
   const classMap = new Map(db.classes.map((c) => [c.id, c]));
   const teamMap = new Map(db.teams.map((t) => [t.id, t]));
+  const allStudents = db.users.filter((u) => u.role === 'student');
   const lines = [];
 
-  if (requester.role === 'teacher') {
-    lines.push(`Classes (${db.classes.length}): ${db.classes.map((c) => `${c.name} [${c.code}]`).join('; ')}`);
-    lines.push(`Teams (${db.teams.length}): ${db.teams.map((t) => `${t.name} (Class: ${classMap.get(t.classId)?.name || 'Unknown'})`).join('; ')}`);
-    lines.push(`Total Students: ${db.users.filter((u) => u.role === 'student').length}`);
-    for (const a of db.assignments) {
-      const cls = classMap.get(a.classId);
-      const instantsStr = (a.instants || []).map((i) => `${i.name}(${i.maxMarks}m, ${i.weightage}%)`).join(', ');
-      lines.push(`Assignment "${a.title}" [Class: ${cls?.name || a.classId}, Due: ${a.dueDate || 'N/A'}]: Instants = ${instantsStr}`);
-      for (const team of db.teams.filter((t) => t.classId === a.classId)) {
-        const members = db.users.filter((u) => u.role === 'student' && u.teamId === team.id);
-        const evalRes = computeTeamAssignmentEvaluation(team, members, a, db.evaluations);
-        lines.push(`  - Team ${team.name}: Total=${evalRes.teamTotal}/${evalRes.maxPossibleTeamScore}, CompletedMembers=${evalRes.completedMembersCount}/${evalRes.memberCount}`);
-      }
-    }
-  } else {
+  lines.push(`APP RULES:`);
+  lines.push(`- Platform: TeamIn (Formal Academic Team & Rubric Evaluation System)`);
+  lines.push(`- Assignment Weightage: All marking instants in an assignment sum to 100%. Weighted mark = (scored/maxMarks)*weightage.`);
+  lines.push(`- Team Total Score on an assignment = SUM of all team members' weighted assignment scores.`);
+  lines.push(`- Permissions: Only teachers/admins post evaluator comments and view all team profiles.`);
+  lines.push('');
+
+  if (requester.role !== 'teacher') {
     const cls = classMap.get(requester.classId);
     const team = requester.teamId ? teamMap.get(requester.teamId) : null;
-    lines.push(`Student: ${requester.name} (${requester.roll}), Class: ${cls?.name || 'N/A'}, Team: ${team?.name || 'Unassigned'}`);
-    for (const a of db.assignments.filter((asgn) => asgn.classId === requester.classId)) {
+    const teammates = team ? allStudents.filter((s) => s.teamId === team.id) : [];
+    lines.push(`CURRENT STUDENT CONTEXT (STRICTLY SCOPED — DO NOT SHARE OTHER STUDENTS OR OTHER TEAMS):`);
+    lines.push(`Student: ${requester.name} (Roll: ${requester.roll || requester.username})`);
+    lines.push(`Class: ${cls?.name || 'N/A'} | Team: ${team?.name || 'Unassigned'} (Members: ${teammates.map((m) => m.name).join(', ')})`);
+
+    const myAssignments = db.assignments.filter((a) => a.classId === requester.classId);
+    lines.push(`Assignments for ${cls?.name || 'Class'} (${myAssignments.length}):`);
+    for (const a of myAssignments) {
       const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === requester.id);
       const res = computeStudentAssignmentEvaluation(a, ev);
-      const pending = res.breakdown.filter((b) => !b.completed).map((b) => b.instantName);
-      lines.push(`Assignment "${a.title}": Score=${res.weightedTotal}/100, Status=${res.status}, PendingInstants=[${pending.join(', ')}]`);
+      const teamSum = team
+        ? computeTeamAssignmentEvaluation(team, teammates, a, db.evaluations)
+        : null;
+      const mySubs = db.submissions.filter(
+        (s) => s.assignmentId === a.id && ((team && s.teamId === team.id) || s.submittedBy === requester.id)
+      );
+      const remarks = db.adminComments.filter(
+        (c) =>
+          c.assignmentId === a.id &&
+          ((c.targetType === 'student' && c.targetId === requester.id) ||
+            (team && c.targetType === 'team' && c.targetId === team.id))
+      );
+
+      const bdStr = res.breakdown
+        .map((b) => `${b.instantName}(max ${b.maxMarks}, wt ${b.weightage}%): ${b.completed ? `${b.marks ?? 0} [Done]` : 'PENDING'}`)
+        .join('; ');
+      lines.push(`* ${a.title} (Due: ${a.dueDate || 'None'}): Weighted Total=${res.weightedTotal}/100 | Breakdown: ${bdStr}`);
+      if (teamSum) lines.push(`  Team Combined Total: ${teamSum.teamTotal}/${teamSum.maxPossibleTeamScore}`);
+      lines.push(`  Submissions uploaded: ${mySubs.length} (${mySubs.map((s) => s.title).join(', ') || 'None'})`);
+      if (remarks.length > 0) {
+        lines.push(`  Faculty Remarks: ${remarks.map((r) => `${r.authorName}: "${r.content}"`).join(' | ')}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  // TEACHER FULL ACCESS SNAPSHOT
+  lines.push(`TEACHER / ADMIN OVERVIEW:`);
+  lines.push(`Logged-in Faculty: ${requester.name}`);
+  lines.push(`Classes (${db.classes.length}):`);
+  for (const c of db.classes) {
+    const cTeams = db.teams.filter((t) => t.classId === c.id);
+    const cStudents = allStudents.filter((s) => s.classId === c.id);
+    lines.push(`- ${c.name} [Code: ${c.code}, Term: ${c.semester}]: ${cTeams.length} Teams, ${cStudents.length} Students`);
+  }
+
+  lines.push('');
+  lines.push(`TEAMS (${db.teams.length}):`);
+  for (const t of db.teams) {
+    const cls = classMap.get(t.classId);
+    const members = allStudents.filter((s) => s.teamId === t.id);
+    const cum = computeTeamCumulativeSummary(t, members, db.assignments, db.evaluations);
+    lines.push(
+      `- ${t.name} | Class: ${cls?.name || 'Unknown'} | Members: ${members.length} | Cumulative Team Total: ${cum.teamTotal}/${cum.maxPossible}`
+    );
+  }
+
+  const unassigned = allStudents.filter((s) => !s.teamId || !teamMap.has(s.teamId));
+  if (unassigned.length > 0) {
+    lines.push(`Unassigned Students (${unassigned.length}): ${unassigned.map((s) => `${s.roll} ${s.name}`).join(', ')}`);
+  }
+
+  lines.push('');
+  lines.push(`ASSIGNMENTS & LIVE STUDENT EVALUATION MATRIX (${db.assignments.length}):`);
+  if (db.assignments.length === 0) {
+    lines.push('(No assignments created yet.)');
+  }
+
+  for (const a of db.assignments) {
+    const cls = classMap.get(a.classId);
+    const instDesc = (a.instants || []).map((i) => `${i.name}(${i.maxMarks}m, ${i.weightage}%)`).join(', ');
+    lines.push(`=== Assignment: "${a.title}" | Class: ${cls?.name || a.classId} | Due: ${a.dueDate || 'N/A'} ===`);
+    lines.push(`Instants: ${instDesc}`);
+
+    const classTeams = db.teams.filter((t) => t.classId === a.classId);
+    for (const t of classTeams) {
+      const members = allStudents.filter((s) => s.teamId === t.id);
+      const tEval = computeTeamAssignmentEvaluation(t, members, a, db.evaluations);
+      const tSubs = db.submissions.filter((s) => s.assignmentId === a.id && s.teamId === t.id);
+      lines.push(
+        `  Team ${t.name} (Total: ${tEval.teamTotal}/${tEval.maxPossibleTeamScore}, Avg: ${tEval.averageMemberScore}/100, Submissions: ${tSubs.length}):`
+      );
+      for (const mb of tEval.memberBreakdown) {
+        const instFlags = mb.breakdown
+          .map((b) => `${b.instantName}:${b.completed ? `${b.marks ?? 0}/${b.maxMarks}` : 'PENDING'}`)
+          .join(', ');
+        lines.push(`    * ${mb.student.roll} | ${mb.student.name} | Total: ${mb.weightedTotal}/100 | [${instFlags}]`);
+      }
     }
   }
+
   return lines.join('\n');
 }
 
-export async function queryAcademicAssistant(db, requester, rawQuery) {
-  const query = String(rawQuery || '').trim();
-  if (!query) {
-    return {
-      answer: 'Please enter a question about classes, teams, assignments, marking instants, or completion statuses.',
-      intent: 'EMPTY',
-      poweredBy: 'TeamIn Academic Engine',
-    };
+async function callRealLlm({ provider, apiKey, query, history, systemContext, verifiedSummary }) {
+  const safeHistory = Array.isArray(history)
+    ? history.slice(-8).filter((h) => h && (h.role === 'user' || h.role === 'assistant') && h.text)
+    : [];
+
+  const systemInstruction = `You are the live AI Academic Assistant built into TeamIn.
+You are having a direct, helpful, natural conversation with the user.
+CRITICAL RULES:
+1. NEVER give robotic, templated responses. Speak naturally and address the user's exact intent directly.
+2. ALWAYS rely strictly on the verified live database snapshot below for facts (names, roll numbers, marks, assignments, classes, teams). Never invent student names, roll numbers, or scores.
+3. If the user greets you or asks conversational/open-ended questions (comparisons, teaching recommendations, drafting team feedback, analyzing bottlenecks), answer naturally, insightfully, and concisely.
+4. Keep Markdown clean and scannable. If a verified structured table is already attached below your response, summarize the key insight clearly instead of repeating all 58 rows word-for-word.
+
+LIVE ROLE-SCOPED DATABASE STATE:
+${systemContext}
+${verifiedSummary ? `\nPRE-VERIFIED ANALYTICAL CHECK FOR THIS QUERY:\n${verifiedSummary}` : ''}`;
+
+  try {
+    if (provider === 'gemini') {
+      const contents = [
+        ...safeHistory.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: String(m.text) }],
+        })),
+        { role: 'user', parts: [{ text: query }] },
+      ];
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents,
+            generationConfig: {
+              temperature: 0.35,
+              maxOutputTokens: 1200,
+            },
+          }),
+        }
+      );
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        return { error: `Gemini API HTTP ${res.status}: ${errBody.slice(0, 180)}` };
+      }
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      return text ? { text: String(text).trim(), modelLabel: 'Gemini 2.5 Flash' } : { error: 'Empty response from Gemini API' };
+    }
+
+    // OpenAI or Groq OpenAI-compatible chat completions
+    const endpoint =
+      provider === 'groq'
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://api.openai.com/v1/chat/completions';
+    const model = provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini';
+
+    const messages = [
+      { role: 'system', content: systemInstruction },
+      ...safeHistory.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.text),
+      })),
+      { role: 'user', content: query },
+    ];
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.35,
+        max_tokens: 1200,
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return { error: `${provider.toUpperCase()} API HTTP ${res.status}: ${errBody.slice(0, 180)}` };
+    }
+    const data = await res.json();
+    const text = data?.choices?.[0]?.message?.content;
+    return text
+      ? { text: String(text).trim(), modelLabel: provider === 'groq' ? 'Groq Llama 3.3 70B' : 'OpenAI GPT-4o-mini' }
+      : { error: `Empty response from ${provider}` };
+  } catch (err) {
+    return { error: err?.message || 'LLM request failed' };
   }
+}
+
+/**
+ * Resolves exact structured tables & offline dynamic analytics from the live DB.
+ */
+function runDeterministicAnalyzer(db, requester, query, history) {
+  // Incorporate previous conversation context for natural follow-up resolution
+  const prevHistoryText = Array.isArray(history)
+    ? history
+        .slice(-4)
+        .map((h) => h.text || '')
+        .join(' ')
+    : '';
 
   const qNorm = normalizeText(query);
   const classMap = new Map(db.classes.map((c) => [c.id, c]));
@@ -294,14 +483,16 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
     if (asksAboutPeers) {
       return {
         answer:
-          '**Access Scope Notice:** Public student/team profiles and peer evaluation data are restricted to Faculty Instructors.\n\nYou can ask me about **your own assignment deadlines, marking instants & weightages, your submission status, or your personal rubric scores.**',
+          '**Access Scope Notice:** Public student/team profiles and peer evaluation data are restricted to Faculty Instructors.\n\nAsk me anything about **your own assignments, marking instants, weightages, submissions, or personal scores.**',
         intent: 'STUDENT_PRIVACY_GUARD',
-        poweredBy: 'TeamIn Academic Engine',
+        isHardRule: true,
       };
     }
 
     const myAssignments = db.assignments.filter((a) => a.classId === requester.classId);
-    const { assignment: matchedAsgn } = findMatchingAssignment(query, myAssignments, null);
+    const { assignment: directAsgn } = findMatchingAssignment(query, myAssignments, null);
+    const matchedAsgn =
+      directAsgn || (/\b(it|that|this|assignment)\b/i.test(qNorm) ? findMatchingAssignment(prevHistoryText, myAssignments, null).assignment : null);
     const myTeam = requester.teamId ? teamMap.get(requester.teamId) : null;
     const myClass = classMap.get(requester.classId);
 
@@ -315,19 +506,17 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         ? computeTeamAssignmentEvaluation(myTeam, teamMembers, matchedAsgn, db.evaluations)
         : null;
 
-      const rows = evalSummary.breakdown.map((b) => ({
-        details: b.instantName,
-        score: b.marks !== null ? `${b.marks} / ${b.maxMarks} (Weighted: ${b.weightedScore}/${b.weightage}%)` : `Pending (0/${b.weightage}%)`,
-        status: b.completed ? 'Completed' : 'Not Yet Evaluated',
-      }));
-
       return {
-        answer: `### ${matchedAsgn.title}\n**Class:** ${myClass?.name || 'N/A'} | **Team:** ${myTeam?.name || 'Unassigned'}\n\n- **Your Weighted Score:** \`${evalSummary.weightedTotal} / 100\`\n- **Your Status:** ${evalSummary.completedCount} of ${evalSummary.totalInstants} marking instants completed${teamSummary ? `\n- **Team Combined Total:** \`${teamSummary.teamTotal} / ${teamSummary.maxPossibleTeamScore}\`` : ''}`,
+        answer: `### ${matchedAsgn.title}\n**Class:** ${myClass?.name || 'N/A'} | **Team:** ${myTeam?.name || 'Unassigned'}\n\n- **Your Weighted Score:** \`${evalSummary.weightedTotal} / 100\`\n- **Completed Instants:** ${evalSummary.completedCount} of ${evalSummary.totalInstants}${teamSummary ? `\n- **Team Combined Total:** \`${teamSummary.teamTotal} / ${teamSummary.maxPossibleTeamScore}\`` : ''}`,
         intent: 'STUDENT_ASSIGNMENT_STATUS',
         matchedAssignment: matchedAsgn.title,
         summaryStats: [
           { label: 'Your Score', value: `${evalSummary.weightedTotal}/100`, tone: 'neutral' },
-          { label: 'Completed Instants', value: `${evalSummary.completedCount}/${evalSummary.totalInstants}`, tone: evalSummary.status === 'completed' ? 'success' : 'warning' },
+          {
+            label: 'Completed Instants',
+            value: `${evalSummary.completedCount}/${evalSummary.totalInstants}`,
+            tone: evalSummary.status === 'completed' ? 'success' : 'warning',
+          },
           ...(teamSummary ? [{ label: 'Team Total', value: `${teamSummary.teamTotal}`, tone: 'neutral' }] : []),
         ],
         columns: [
@@ -335,12 +524,17 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
           { key: 'score', label: 'Score & Weightage' },
           { key: 'status', label: 'Status' },
         ],
-        rows,
-        poweredBy: 'TeamIn Academic Engine',
+        rows: evalSummary.breakdown.map((b) => ({
+          details: b.instantName,
+          score:
+            b.marks !== null
+              ? `${b.marks} / ${b.maxMarks} (Weighted: ${b.weightedScore}/${b.weightage}%)`
+              : `Pending (0/${b.weightage}%)`,
+          status: b.completed ? 'Completed' : 'Not Yet Evaluated',
+        })),
       };
     }
 
-    // Default student summary
     const rows = myAssignments.map((a) => {
       const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === requester.id);
       const res = computeStudentAssignmentEvaluation(a, ev);
@@ -361,217 +555,279 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         { key: 'status', label: 'Evaluation Status' },
       ],
       rows,
-      poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // ============================================================================
-  // TEACHER / ADMIN FULL-APP ACADEMIC QUERY ENGINE
-  // ============================================================================
-
+  // TEACHER ANALYTICS & EXTRACTION
   const matchedClass = findMatchingClass(query, db.classes);
-  const matchedTeam = findMatchingTeam(query, db.teams);
-  const { assignment: matchedAssignment, requestedNumber } = findMatchingAssignment(
+  const matchedTeams = findAllMatchingTeams(query, db.teams);
+  const matchedTeam = matchedTeams[0] || null;
+  let { assignment: matchedAssignment, requestedNumber } = findMatchingAssignment(
     query,
     db.assignments,
     matchedClass
   );
+
+  // Follow-up pronoun carryover from history
+  if (!matchedAssignment && requestedNumber === null && /\b(it|that assignment|this assignment|same|presentation|idea|approach|execution)\b/i.test(qNorm)) {
+    const prevMatch = findMatchingAssignment(prevHistoryText, db.assignments, matchedClass);
+    if (prevMatch.assignment) matchedAssignment = prevMatch.assignment;
+  }
+
   const matchedStudent = findMatchingStudent(query, db.users);
 
+  const isGreeting = /^(hi|hello|hey|good morning|good afternoon|good evening|yo|sup|help|what can you do|who are you)\b/i.test(
+    qNorm
+  );
   const isNegativeCompletionQuery =
     /\b(not yet|not completed|not complete|not completely|incomplete|unfinished|pending|remaining|missing|left|haven t|hasn t|yet to|without|who missed)\b/i.test(
       qNorm
     ) || /not.*complet/i.test(qNorm);
-
   const isPositiveCompletionQuery =
-    !isNegativeCompletionQuery &&
-    /\b(completed|finished|done|who passed|submitted|evaluated)\b/i.test(qNorm);
-
+    !isNegativeCompletionQuery && /\b(completed|finished|done|who passed|evaluated)\b/i.test(qNorm);
   const isSubmissionQuery = /\b(submit|submitted|submission|upload|uploaded|file|video|ppt)\b/i.test(qNorm);
-  const isRankingOrTeamScoreQuery = /\b(top|rank|ranking|leaderboard|best|highest|lowest|team score|team total|compare|standings)\b/i.test(qNorm);
-  const isRubricInfoQuery = /\b(weightage|weight|rubric|marking instant|criteria|criterion|marks distribution|max marks)\b/i.test(qNorm);
+  const isRankingQuery = /\b(top|rank|ranking|leaderboard|best|highest|lowest|standings|winner)\b/i.test(qNorm);
+  const isCompareQuery = /\b(compare|versus|vs|difference|between)\b/i.test(qNorm) && matchedTeams.length >= 2;
+  const isFeedbackDraftQuery = /\b(feedback|remark|comment|draft|write review|suggest comment)\b/i.test(qNorm);
+  const isAnalyticsQuery = /\b(average|mean|stats|statistics|hardest|weakest|lowest instant|distribution|unassigned)\b/i.test(
+    qNorm
+  );
+  const isRubricInfoQuery = /\b(weightage|weight|rubric|marking instant|criteria|criterion|marks distribution|max marks)\b/i.test(
+    qNorm
+  );
 
-  // Guard: Teacher asked specifically for "assignment3" or similar that does NOT exist yet
   if (requestedNumber !== null && !matchedAssignment) {
     const existingList =
       db.assignments.length > 0
         ? db.assignments.map((a, idx) => `${idx + 1}. **${a.title}** (${classMap.get(a.classId)?.name || 'Class'})`).join('\n')
-        : '_No assignments have been created yet._';
+        : '_No assignments created yet._';
     return {
-      answer: `I could not find **Assignment ${requestedNumber}** in the current database.\n\n**Existing Assignments (${db.assignments.length}):**\n${existingList}\n\nCreate **Assignment ${requestedNumber}** in the **Assignments** tab with your desired marking instants (e.g., Idea, Approach, Execution, Presentation) and I will track every student's completion live.`,
+      answer: `**Assignment ${requestedNumber}** does not exist yet in the system.\n\n**Current Assignments (${db.assignments.length}):**\n${existingList}`,
       intent: 'ASSIGNMENT_NOT_FOUND',
-      poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // Detect matching instant against matched assignment OR all assignments' instants
   const candidateInstants = matchedAssignment
     ? matchedAssignment.instants
     : db.assignments.flatMap((a) => a.instants || []);
   const matchedInstant = findMatchingInstant(query, candidateInstants);
 
-  // 1. INTENT: INCOMPLETE / NOT YET COMPLETED INSTANT (e.g. "who all are not yet completely presentation in assignment3")
-  if (isNegativeCompletionQuery && !isSubmissionQuery) {
-    // Case A: Matched Assignment + Optional Matched Instant
-    if (matchedAssignment) {
-      const cls = classMap.get(matchedAssignment.classId);
-      const evalMap = new Map(
-        db.evaluations
-          .filter((e) => e.assignmentId === matchedAssignment.id)
-          .map((e) => [e.studentId, e])
-      );
+  // 0. Dynamic Greeting / Conversational Prompt
+  if (isGreeting) {
+    const pendingEvalCount = db.assignments.reduce((acc, a) => {
+      const cStudents = allStudents.filter((s) => s.classId === a.classId);
+      const incomplete = cStudents.filter((s) => {
+        const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === s.id);
+        return computeStudentAssignmentEvaluation(a, ev).status !== 'completed';
+      }).length;
+      return acc + incomplete;
+    }, 0);
 
-      let targetStudents = allStudents.filter((s) => s.classId === matchedAssignment.classId);
-      if (matchedTeam) {
-        targetStudents = targetStudents.filter((s) => s.teamId === matchedTeam.id);
-      }
+    return {
+      answer: `Hello! Right now you have **${db.classes.length} Class**, **${db.teams.length} Teams**, **${allStudents.length} Students**, and **${db.assignments.length} Assignment(s)** active (${pendingEvalCount} pending student evaluations).\n\nYou can ask me specific questions like:\n- *"Who all have not yet completed Presentation in Assignment 3?"*\n- *"Compare ${db.teams[0]?.name || 'Team Alpha'} and ${db.teams[1]?.name || 'Team Beta'}"*\n- *"What is the average score per marking instant?"*\n- *"Draft faculty feedback for ${db.teams[0]?.name || 'Team Alpha'}"*`,
+      intent: 'GREETING',
+    };
+  }
 
-      // Check if query mentions an instant name that doesn't exist on this assignment
-      const mentionsPresentationWord = /\b(presentation|idea|approach|execution|excution|viva|report|demo)\b/i.test(qNorm);
-      if (!matchedInstant && mentionsPresentationWord) {
-        const availableNames = matchedAssignment.instants.map((i) => `\`${i.name}\``).join(', ');
-        return {
-          answer: `**${matchedAssignment.title}** (${cls?.name || 'Class'}) does not have a marking instant matching your keyword.\n\nAvailable marking instants in **${matchedAssignment.title}**: ${availableNames || 'None configured'}.`,
-          intent: 'INSTANT_NOT_IN_ASSIGNMENT',
-          matchedAssignment: matchedAssignment.title,
-          poweredBy: 'TeamIn Academic Engine',
-        };
-      }
+  // 1. INCOMPLETE / PENDING INSTANT
+  if (isNegativeCompletionQuery && !isSubmissionQuery && matchedAssignment) {
+    const cls = classMap.get(matchedAssignment.classId);
+    const evalMap = new Map(
+      db.evaluations.filter((e) => e.assignmentId === matchedAssignment.id).map((e) => [e.studentId, e])
+    );
 
-      const incompleteRows = [];
-      let completedTargetCount = 0;
+    let targetStudents = allStudents.filter((s) => s.classId === matchedAssignment.classId);
+    if (matchedTeam) targetStudents = targetStudents.filter((s) => s.teamId === matchedTeam.id);
 
-      for (const student of targetStudents) {
-        const ev = evalMap.get(student.id);
-        const evalRes = computeStudentAssignmentEvaluation(matchedAssignment, ev);
-        const team = student.teamId ? teamMap.get(student.teamId) : null;
+    const incompleteRows = [];
+    let completedTargetCount = 0;
 
-        if (matchedInstant) {
-          const item = evalRes.breakdown.find((b) => b.instantId === matchedInstant.id);
-          const isDone = Boolean(item && item.completed);
-          if (!isDone) {
-            const doneList = evalRes.breakdown.filter((b) => b.completed).map((b) => b.instantName);
-            incompleteRows.push({
-              roll: student.roll || student.username,
-              studentName: student.name,
-              teamName: team?.name || 'Unassigned',
-              className: cls?.name || 'Unknown Class',
-              score: `${evalRes.weightedTotal} / 100`,
-              status: `Pending: ${matchedInstant.name}`,
-              details: doneList.length > 0 ? `Completed: ${doneList.join(', ')}` : 'None completed yet',
-            });
-          } else {
-            completedTargetCount += 1;
-          }
+    for (const student of targetStudents) {
+      const ev = evalMap.get(student.id);
+      const evalRes = computeStudentAssignmentEvaluation(matchedAssignment, ev);
+      const team = student.teamId ? teamMap.get(student.teamId) : null;
+
+      if (matchedInstant) {
+        const item = evalRes.breakdown.find((b) => b.instantId === matchedInstant.id);
+        const isDone = Boolean(item && item.completed);
+        if (!isDone) {
+          const doneList = evalRes.breakdown.filter((b) => b.completed).map((b) => b.instantName);
+          incompleteRows.push({
+            roll: student.roll || student.username,
+            studentName: student.name,
+            teamName: team?.name || 'Unassigned',
+            className: cls?.name || 'Unknown Class',
+            score: `${evalRes.weightedTotal} / 100`,
+            status: `Pending: ${matchedInstant.name}`,
+            details: doneList.length > 0 ? `Completed: ${doneList.join(', ')}` : 'None completed yet',
+          });
         } else {
-          // No specific instant named -> show anyone missing ANY instant
-          const missingInstants = evalRes.breakdown.filter((b) => !b.completed).map((b) => b.instantName);
-          if (missingInstants.length > 0) {
-            incompleteRows.push({
-              roll: student.roll || student.username,
-              studentName: student.name,
-              teamName: team?.name || 'Unassigned',
-              className: cls?.name || 'Unknown Class',
-              score: `${evalRes.weightedTotal} / 100`,
-              status: `${missingInstants.length} Instant(s) Pending`,
-              details: `Pending: ${missingInstants.join(', ')}`,
-            });
-          } else {
-            completedTargetCount += 1;
-          }
+          completedTargetCount += 1;
+        }
+      } else {
+        const missingInstants = evalRes.breakdown.filter((b) => !b.completed).map((b) => b.instantName);
+        if (missingInstants.length > 0) {
+          incompleteRows.push({
+            roll: student.roll || student.username,
+            studentName: student.name,
+            teamName: team?.name || 'Unassigned',
+            className: cls?.name || 'Unknown Class',
+            score: `${evalRes.weightedTotal} / 100`,
+            status: `${missingInstants.length} Instant(s) Pending`,
+            details: `Pending: ${missingInstants.join(', ')}`,
+          });
+        } else {
+          completedTargetCount += 1;
         }
       }
+    }
 
-      const targetLabel = matchedInstant ? `**${matchedInstant.name}**` : 'all marking instants';
-      const byTeamCounts = new Map();
-      incompleteRows.forEach((r) => {
-        byTeamCounts.set(r.teamName, (byTeamCounts.get(r.teamName) || 0) + 1);
-      });
-      const teamSummaryStr = Array.from(byTeamCounts.entries())
-        .map(([tName, cnt]) => `- **${tName}**: ${cnt} student(s) remaining`)
-        .join('\n');
-
-      const headline =
+    const targetLabel = matchedInstant ? `**${matchedInstant.name}**` : 'all marking instants';
+    return {
+      answer:
         incompleteRows.length === 0
-          ? `All **${targetStudents.length}** students in **${cls?.name || 'the class'}** have already completed ${targetLabel} for **${matchedAssignment.title}**.`
-          : `**${incompleteRows.length} of ${targetStudents.length}** students in **${cls?.name || 'the class'}** have **not yet completed ${targetLabel}** in **${matchedAssignment.title}** (${completedTargetCount} completed).\n\n**Pending Breakdown by Team:**\n${teamSummaryStr}`;
+          ? `All **${targetStudents.length}** students in **${cls?.name || 'Class'}** have completed ${targetLabel} for **${matchedAssignment.title}**.`
+          : `**${incompleteRows.length} of ${targetStudents.length}** students in **${cls?.name || 'Class'}** have **not yet completed ${targetLabel}** in **${matchedAssignment.title}** (${completedTargetCount} completed).`,
+      intent: 'INCOMPLETE_INSTANT',
+      matchedAssignment: matchedAssignment.title,
+      matchedInstant: matchedInstant?.name,
+      summaryStats: [
+        { label: 'Not Yet Completed', value: incompleteRows.length, tone: incompleteRows.length > 0 ? 'danger' : 'success' },
+        { label: 'Completed', value: completedTargetCount, tone: 'success' },
+        { label: 'Total Roster', value: targetStudents.length, tone: 'neutral' },
+      ],
+      columns: [
+        { key: 'roll', label: 'Roll No' },
+        { key: 'studentName', label: 'Student Name' },
+        { key: 'teamName', label: 'Team Name' },
+        { key: 'className', label: 'Class Name' },
+        { key: 'details', label: 'Other Progress' },
+        { key: 'status', label: 'Pending Status' },
+      ],
+      rows: incompleteRows,
+    };
+  }
 
+  // 2. TEAM COMPARISON
+  if (isCompareQuery) {
+    const compareRows = matchedTeams.map((team) => {
+      const members = allStudents.filter((s) => s.teamId === team.id);
+      const cls = classMap.get(team.classId);
+      const cum = computeTeamCumulativeSummary(team, members, db.assignments, db.evaluations);
+      const subs = db.submissions.filter((s) => s.teamId === team.id).length;
+      const avg = members.length > 0 ? round2(cum.teamTotal / (members.length * Math.max(1, cum.assignmentsCount))) : 0;
       return {
-        answer: headline,
-        intent: 'INCOMPLETE_INSTANT',
-        matchedAssignment: matchedAssignment.title,
-        matchedInstant: matchedInstant?.name,
-        summaryStats: [
-          { label: 'Not Yet Completed', value: incompleteRows.length, tone: incompleteRows.length > 0 ? 'danger' : 'success' },
-          { label: 'Completed', value: completedTargetCount, tone: 'success' },
-          { label: 'Total Class Roster', value: targetStudents.length, tone: 'neutral' },
-        ],
+        teamName: team.name,
+        className: cls?.name || 'Class',
+        score: `${cum.teamTotal} / ${cum.maxPossible}`,
+        details: `${members.length} Members • Mean ${avg}/100 • ${subs} Submission(s)`,
+        status: `${cum.fullyCompletedAssignments}/${cum.assignmentsCount} Fully Graded`,
+      };
+    });
+    return {
+      answer: `### Team Comparison (${matchedTeams.map((t) => t.name).join(' vs ')})\nCompared across member counts, cumulative member-summed scores, and submission activity:`,
+      intent: 'TEAM_COMPARISON',
+      columns: [
+        { key: 'teamName', label: 'Team Name' },
+        { key: 'className', label: 'Class' },
+        { key: 'score', label: 'Team Total (Sum)' },
+        { key: 'details', label: 'Metrics' },
+        { key: 'status', label: 'Completion' },
+      ],
+      rows: compareRows,
+    };
+  }
+
+  // 3. FEEDBACK DRAFTING FROM LIVE RUBRIC DATA
+  if (isFeedbackDraftQuery && matchedTeam) {
+    const members = allStudents.filter((s) => s.teamId === matchedTeam.id);
+    const asgn = matchedAssignment || db.assignments.find((a) => a.classId === matchedTeam.classId);
+    if (!asgn) {
+      return {
+        answer: `**${matchedTeam.name}** does not have any published assignments yet to draft rubric feedback against.`,
+        intent: 'DRAFT_FEEDBACK',
+      };
+    }
+    const evalRes = computeTeamAssignmentEvaluation(matchedTeam, members, asgn, db.evaluations);
+    const instantAvgs = asgn.instants.map((inst) => {
+      const scored = evalRes.memberBreakdown
+        .map((mb) => mb.breakdown.find((b) => b.instantId === inst.id))
+        .filter((b) => b && b.marks !== null);
+      const avgPct = scored.length
+        ? round2((scored.reduce((s, b) => s + (b.marks / b.maxMarks) * 100, 0) / scored.length))
+        : null;
+      return { name: inst.name, avgPct, evaluated: scored.length };
+    });
+    const evaluatedInstants = instantAvgs.filter((x) => x.avgPct !== null).sort((a, b) => b.avgPct - a.avgPct);
+    const strongest = evaluatedInstants[0];
+    const weakest = evaluatedInstants[evaluatedInstants.length - 1];
+    const missing = instantAvgs.filter((x) => x.evaluated < members.length).map((x) => x.name);
+
+    return {
+      answer: `### Suggested Official Remark for ${matchedTeam.name} (${asgn.title})\n\n> *"${matchedTeam.name} has recorded a combined team score of **${evalRes.teamTotal}/${evalRes.maxPossibleTeamScore}** (${evalRes.completedMembersCount}/${members.length} members fully evaluated).${strongest ? ` Strongest performance observed in **${strongest.name}** (${strongest.avgPct}% average).` : ''}${weakest && weakest.name !== strongest?.name ? ` Focus next on strengthening **${weakest.name}** (${weakest.avgPct}% average).` : ''}${missing.length > 0 ? ` Pending final evaluation for: **${missing.join(', ')}**.` : ''}"*`,
+      intent: 'DRAFT_FEEDBACK',
+    };
+  }
+
+  // 4. ANALYTICS / AVERAGES / UNASSIGNED / TOP STUDENT
+  if (isAnalyticsQuery) {
+    if (/\bunassigned\b/i.test(qNorm)) {
+      const unassigned = allStudents.filter((s) => !s.teamId || !teamMap.has(s.teamId));
+      return {
+        answer: unassigned.length === 0
+          ? `All **${allStudents.length}** students are currently assigned to teams.`
+          : `**${unassigned.length}** student(s) are not yet assigned to any team:`,
+        intent: 'UNASSIGNED_STUDENTS',
         columns: [
           { key: 'roll', label: 'Roll No' },
           { key: 'studentName', label: 'Student Name' },
-          { key: 'teamName', label: 'Team Name' },
-          { key: 'className', label: 'Class Name' },
-          { key: 'details', label: 'Other Progress' },
-          { key: 'status', label: 'Pending Status' },
+          { key: 'className', label: 'Class' },
         ],
-        rows: incompleteRows,
-        poweredBy: 'TeamIn Academic Engine',
+        rows: unassigned.map((s) => ({
+          roll: s.roll || s.username,
+          studentName: s.name,
+          className: classMap.get(s.classId)?.name || 'Class',
+        })),
       };
     }
 
-    // Case B: Matched an Instant across assignments (no specific assignment specified)
-    if (matchedInstant && db.assignments.length > 0) {
-      const relevantAssignments = db.assignments.filter((a) =>
-        a.instants.some((i) => normalizeText(i.name) === normalizeText(matchedInstant.name))
+    const targetAsgn = matchedAssignment || db.assignments[0];
+    if (targetAsgn) {
+      const cStudents = allStudents.filter((s) => s.classId === targetAsgn.classId);
+      const evalMap = new Map(
+        db.evaluations.filter((e) => e.assignmentId === targetAsgn.id).map((e) => [e.studentId, e])
       );
-      const rows = [];
-      for (const a of relevantAssignments) {
-        const cls = classMap.get(a.classId);
-        const evalMap = new Map(
-          db.evaluations.filter((e) => e.assignmentId === a.id).map((e) => [e.studentId, e])
-        );
-        const studentsInClass = allStudents.filter((s) => s.classId === a.classId);
-        for (const s of studentsInClass) {
-          const ev = evalMap.get(s.id);
-          const inst = a.instants.find((i) => normalizeText(i.name) === normalizeText(matchedInstant.name));
-          const entry = ev?.scores?.[inst.id];
-          const done = Boolean(entry && (entry.completed || (entry.marks !== null && entry.marks !== undefined)));
-          if (!done) {
-            rows.push({
-              roll: s.roll || s.username,
-              studentName: s.name,
-              teamName: teamMap.get(s.teamId)?.name || 'Unassigned',
-              className: cls?.name || 'Class',
-              details: a.title,
-              status: `Pending: ${inst.name}`,
-            });
-          }
-        }
-      }
-
+      const instStats = targetAsgn.instants.map((inst) => {
+        const vals = cStudents
+          .map((s) => evalMap.get(s.id)?.scores?.[inst.id]?.marks)
+          .filter((m) => m !== null && m !== undefined && Number.isFinite(Number(m)));
+        const mean = vals.length ? round2(vals.reduce((a, b) => a + Number(b), 0) / vals.length) : 0;
+        return {
+          teamName: inst.name,
+          score: vals.length ? `${mean} / ${inst.maxMarks}` : 'Not graded yet',
+          details: `Weightage ${inst.weightage}% • ${vals.length}/${cStudents.length} Graded`,
+          status: vals.length === cStudents.length ? 'Fully Graded' : `${cStudents.length - vals.length} Pending`,
+        };
+      });
       return {
-        answer: `Found **${rows.length}** pending **${matchedInstant.name}** evaluations across **${relevantAssignments.length}** assignment(s). Tip: Specify an assignment name (e.g., *"${db.assignments[0]?.title}"*) to focus on a single assignment.`,
-        intent: 'INCOMPLETE_INSTANT_MULTI',
-        matchedInstant: matchedInstant.name,
+        answer: `### Marking Instant Analytics — ${targetAsgn.title}`,
+        intent: 'INSTANT_ANALYTICS',
         columns: [
-          { key: 'roll', label: 'Roll No' },
-          { key: 'studentName', label: 'Student Name' },
-          { key: 'teamName', label: 'Team Name' },
-          { key: 'details', label: 'Assignment' },
+          { key: 'teamName', label: 'Marking Instant' },
+          { key: 'score', label: 'Class Mean' },
+          { key: 'details', label: 'Coverage' },
           { key: 'status', label: 'Status' },
         ],
-        rows,
-        poweredBy: 'TeamIn Academic Engine',
+        rows: instStats,
       };
     }
   }
 
-  // 2. INTENT: MISSING OR COMPLETED SUBMISSIONS
+  // 5. SUBMISSIONS
   if (isSubmissionQuery && matchedAssignment) {
     const cls = classMap.get(matchedAssignment.classId);
     const classTeams = db.teams.filter((t) => t.classId === matchedAssignment.classId);
     const asgnSubs = db.submissions.filter((s) => s.assignmentId === matchedAssignment.id);
-
     const rows = classTeams.map((team) => {
       const teamSubs = asgnSubs.filter((s) => s.teamId === team.id);
       const countFiles = teamSubs.reduce((acc, s) => acc + (s.attachments?.length || 0), 0);
@@ -579,70 +835,52 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         teamName: team.name,
         className: cls?.name || 'Class',
         score: `${teamSubs.length} Submission(s)`,
-        details: `${countFiles} File(s) in Cloud Vault`,
+        details: `${countFiles} File(s)`,
         status: teamSubs.length > 0 ? 'Submitted' : 'No Submission Yet',
       };
     });
-
     const missingCount = rows.filter((r) => r.status === 'No Submission Yet').length;
     return {
-      answer: `**Submission Status for ${matchedAssignment.title} (${cls?.name || 'Class'}):**\n\n- **${classTeams.length - missingCount} of ${classTeams.length}** teams have submitted deliverables.\n- **${missingCount}** team(s) have not submitted yet.`,
+      answer: `**${classTeams.length - missingCount} of ${classTeams.length}** teams in **${cls?.name || 'Class'}** have submitted deliverables for **${matchedAssignment.title}** (${missingCount} remaining).`,
       intent: 'SUBMISSION_STATUS',
-      matchedAssignment: matchedAssignment.title,
-      summaryStats: [
-        { label: 'Teams Submitted', value: classTeams.length - missingCount, tone: 'success' },
-        { label: 'Missing Submissions', value: missingCount, tone: missingCount > 0 ? 'danger' : 'success' },
-      ],
       columns: [
         { key: 'teamName', label: 'Team Name' },
         { key: 'className', label: 'Class Name' },
         { key: 'score', label: 'Submissions' },
-        { key: 'details', label: 'Attachments' },
+        { key: 'details', label: 'Files' },
         { key: 'status', label: 'Status' },
       ],
       rows,
-      poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // 3. INTENT: COMPLETED INSTANT LIST
+  // 6. COMPLETED INSTANTS
   if (isPositiveCompletionQuery && matchedAssignment) {
-    const cls = classMap.get(matchedAssignment.classId);
     const evalMap = new Map(
       db.evaluations.filter((e) => e.assignmentId === matchedAssignment.id).map((e) => [e.studentId, e])
     );
     const targetStudents = allStudents.filter((s) => s.classId === matchedAssignment.classId);
-    const completedRows = [];
-
+    const rows = [];
     for (const s of targetStudents) {
       const ev = evalMap.get(s.id);
       const res = computeStudentAssignmentEvaluation(matchedAssignment, ev);
       const ok = matchedInstant
         ? Boolean(res.breakdown.find((b) => b.instantId === matchedInstant.id && b.completed))
         : res.status === 'completed';
-
       if (ok) {
-        const instItem = matchedInstant
-          ? res.breakdown.find((b) => b.instantId === matchedInstant.id)
-          : null;
-        completedRows.push({
+        const instItem = matchedInstant ? res.breakdown.find((b) => b.instantId === matchedInstant.id) : null;
+        rows.push({
           roll: s.roll || s.username,
           studentName: s.name,
           teamName: teamMap.get(s.teamId)?.name || 'Unassigned',
-          className: cls?.name || 'Class',
-          score: instItem
-            ? `${instItem.marks ?? 0}/${instItem.maxMarks} (${instItem.weightedScore}/${instItem.weightage}%)`
-            : `${res.weightedTotal} / 100`,
+          score: instItem ? `${instItem.marks ?? 0}/${instItem.maxMarks}` : `${res.weightedTotal} / 100`,
           status: 'Completed',
         });
       }
     }
-
     return {
-      answer: `**${completedRows.length} of ${targetStudents.length}** students have completed **${matchedInstant ? matchedInstant.name : 'all marking instants'}** in **${matchedAssignment.title}**.`,
+      answer: `**${rows.length} of ${targetStudents.length}** students have completed **${matchedInstant ? matchedInstant.name : 'all marking instants'}** in **${matchedAssignment.title}**.`,
       intent: 'COMPLETED_INSTANT',
-      matchedAssignment: matchedAssignment.title,
-      matchedInstant: matchedInstant?.name,
       columns: [
         { key: 'roll', label: 'Roll No' },
         { key: 'studentName', label: 'Student Name' },
@@ -650,119 +888,79 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         { key: 'score', label: 'Marks' },
         { key: 'status', label: 'Status' },
       ],
-      rows: completedRows,
-      poweredBy: 'TeamIn Academic Engine',
+      rows,
     };
   }
 
-  // 4. INTENT: SPECIFIC STUDENT MARKS LOOKUP
+  // 7. STUDENT LOOKUP
   if (matchedStudent) {
     const team = matchedStudent.teamId ? teamMap.get(matchedStudent.teamId) : null;
     const cls = classMap.get(matchedStudent.classId);
     const studentAssignments = db.assignments.filter((a) => a.classId === matchedStudent.classId);
     let cumulative = 0;
-
     const rows = studentAssignments.map((a) => {
       const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === matchedStudent.id);
       const res = computeStudentAssignmentEvaluation(a, ev);
       cumulative += res.weightedTotal;
-      const details = res.breakdown
-        .map((b) => `${b.instantName}: ${b.marks !== null ? `${b.marks}/${b.maxMarks}` : 'Pending'}`)
-        .join(' | ');
       return {
         details: a.title,
         score: `${res.weightedTotal} / 100`,
-        status: `${res.completedCount}/${res.totalInstants} Instants (${details})`,
+        status: res.breakdown.map((b) => `${b.instantName}: ${b.marks ?? '—'}/${b.maxMarks}`).join(' | '),
       };
     });
-
     return {
-      answer: `### Student Academic Record: ${matchedStudent.name}\n- **Roll No:** \`${matchedStudent.roll || matchedStudent.username}\`\n- **Class:** ${cls?.name || 'N/A'}\n- **Team:** ${team?.name || 'Unassigned'}\n- **Cumulative Score:** \`${round2(cumulative)} / ${studentAssignments.length * 100}\``,
+      answer: `### ${matchedStudent.name} (\`${matchedStudent.roll || matchedStudent.username}\`)\n**Class:** ${cls?.name || 'N/A'} | **Team:** ${team?.name || 'Unassigned'} | **Cumulative Score:** \`${round2(cumulative)} / ${studentAssignments.length * 100}\``,
       intent: 'STUDENT_DETAIL',
       columns: [
         { key: 'details', label: 'Assignment' },
         { key: 'score', label: 'Weighted Score' },
-        { key: 'status', label: 'Marking Instant Breakdown' },
+        { key: 'status', label: 'Breakdown' },
       ],
       rows,
-      poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // 5. INTENT: SPECIFIC TEAM DETAILS
-  if (matchedTeam && !isRankingOrTeamScoreQuery) {
+  // 8. TEAM DETAIL
+  if (matchedTeam && !isRankingQuery) {
     const cls = classMap.get(matchedTeam.classId);
     const members = allStudents.filter((s) => s.teamId === matchedTeam.id);
-    const summary = computeTeamCumulativeSummary(matchedTeam, members, db.assignments, db.evaluations);
-
-    let rows;
-    let columns;
-    if (matchedAssignment) {
-      const evalRes = computeTeamAssignmentEvaluation(matchedTeam, members, matchedAssignment, db.evaluations);
-      columns = [
+    const cum = computeTeamCumulativeSummary(matchedTeam, members, db.assignments, db.evaluations);
+    return {
+      answer: `### ${matchedTeam.name} (${cls?.name || 'Class'})\n**Members:** ${members.length} | **Cumulative Team Total (Sum):** \`${cum.teamTotal} / ${cum.maxPossible}\``,
+      intent: 'TEAM_DETAIL',
+      columns: [
         { key: 'roll', label: 'Roll No' },
         { key: 'studentName', label: 'Member Name' },
-        { key: 'details', label: 'Instant Breakdown' },
-        { key: 'score', label: 'Member Total' },
-        { key: 'status', label: 'Status' },
-      ];
-      rows = evalRes.memberBreakdown.map((mb) => ({
-        roll: mb.student.roll || mb.student.username,
-        studentName: mb.student.name,
-        details: mb.breakdown.map((b) => `${b.instantName}: ${b.marks ?? '-'}/${b.maxMarks}`).join(' | '),
-        score: `${mb.weightedTotal} / 100`,
-        status: `${mb.completedCount}/${mb.totalInstants} Done`,
-      }));
-      return {
-        answer: `### ${matchedTeam.name} — ${matchedAssignment.title}\n**Class:** ${cls?.name || 'N/A'} | **Members:** ${members.length}\n\n- **Team Assignment Total (Sum of Members):** \`${evalRes.teamTotal} / ${evalRes.maxPossibleTeamScore}\`\n- **Mean Member Score:** \`${evalRes.averageMemberScore} / 100\``,
-        intent: 'TEAM_ASSIGNMENT_DETAIL',
-        columns,
-        rows,
-        poweredBy: 'TeamIn Academic Engine',
-      };
-    }
-
-    columns = [
-      { key: 'roll', label: 'Roll No' },
-      { key: 'studentName', label: 'Member Name' },
-      { key: 'score', label: 'Cumulative Score' },
-      { key: 'status', label: 'Assignments Completed' },
-    ];
-    rows = members.map((m) => {
-      const classAssignments = db.assignments.filter((a) => a.classId === matchedTeam.classId);
-      let mTotal = 0;
-      let doneAsgn = 0;
-      for (const a of classAssignments) {
-        const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === m.id);
-        const res = computeStudentAssignmentEvaluation(a, ev);
-        mTotal += res.weightedTotal;
-        if (res.status === 'completed') doneAsgn += 1;
-      }
-      return {
-        roll: m.roll || m.username,
-        studentName: m.name,
-        score: `${round2(mTotal)} / ${classAssignments.length * 100}`,
-        status: `${doneAsgn}/${classAssignments.length} Assignments`,
-      };
-    });
-
-    return {
-      answer: `### ${matchedTeam.name}\n**Class:** ${cls?.name || 'N/A'} | **Members:** ${members.length}\n\n- **Cumulative Team Score (Sum across all class assignments):** \`${summary.teamTotal} / ${summary.maxPossible}\``,
-      intent: 'TEAM_DETAIL',
-      columns,
-      rows,
-      poweredBy: 'TeamIn Academic Engine',
+        { key: 'score', label: 'Total Marks' },
+        { key: 'status', label: 'Assignments Graded' },
+      ],
+      rows: members.map((m) => {
+        const classAsgns = db.assignments.filter((a) => a.classId === matchedTeam.classId);
+        let mSum = 0;
+        let done = 0;
+        for (const a of classAsgns) {
+          const ev = db.evaluations.find((e) => e.assignmentId === a.id && e.studentId === m.id);
+          const r = computeStudentAssignmentEvaluation(a, ev);
+          mSum += r.weightedTotal;
+          if (r.status === 'completed') done += 1;
+        }
+        return {
+          roll: m.roll || m.username,
+          studentName: m.name,
+          score: `${round2(mSum)} / ${classAsgns.length * 100}`,
+          status: `${done}/${classAsgns.length} Completed`,
+        };
+      }),
     };
   }
 
-  // 6. INTENT: TEAM RANKINGS / SCORES (PER ASSIGNMENT OR CUMULATIVE)
-  if (isRankingOrTeamScoreQuery || (matchedAssignment && !isRubricInfoQuery)) {
-    const scopeAssignments = matchedAssignment
+  // 9. TEAM RANKINGS OR ASSIGNMENT SUMMARY
+  if (isRankingQuery || (matchedAssignment && !isRubricInfoQuery)) {
+    const scopeAsgns = matchedAssignment
       ? [matchedAssignment]
       : matchedClass
       ? db.assignments.filter((a) => a.classId === matchedClass.id)
       : db.assignments;
-
     const targetTeams = matchedAssignment
       ? db.teams.filter((t) => t.classId === matchedAssignment.classId)
       : matchedClass
@@ -784,24 +982,23 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
             status: `${evRes.completedMembersCount}/${evRes.memberCount} Fully Graded`,
           };
         }
-        const cum = computeTeamCumulativeSummary(team, members, scopeAssignments, db.evaluations);
+        const cum = computeTeamCumulativeSummary(team, members, scopeAsgns, db.evaluations);
         return {
           numericScore: cum.teamTotal,
           teamName: team.name,
           className: cls?.name || 'Class',
           score: `${cum.teamTotal} / ${cum.maxPossible}`,
           details: `${members.length} Members across ${cum.assignmentsCount} Assignment(s)`,
-          status: `${cum.fullyCompletedAssignments}/${cum.assignmentsCount} Assignments Completed`,
+          status: `${cum.fullyCompletedAssignments}/${cum.assignmentsCount} Completed`,
         };
       })
       .sort((a, b) => b.numericScore - a.numericScore);
 
     return {
       answer: matchedAssignment
-        ? `### Team Totals for ${matchedAssignment.title}\nRanked by **Sum of Member Marks** (total weightage = 100% per member):`
-        : `### Cumulative Team Standings${matchedClass ? ` — ${matchedClass.name}` : ''}\nEach Team Total equals the sum of all team members' weighted assignment scores:`,
+        ? `### Team Totals for ${matchedAssignment.title} (Ranked by Sum of Member Marks)`
+        : `### Team Standings (${targetTeams.length} Teams)`,
       intent: 'TEAM_RANKINGS',
-      matchedAssignment: matchedAssignment?.title,
       columns: [
         { key: 'teamName', label: 'Team Name' },
         { key: 'className', label: 'Class Name' },
@@ -810,18 +1007,16 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         { key: 'status', label: 'Completion' },
       ],
       rows,
-      poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // 7. INTENT: ASSIGNMENT RUBRICS / MARKING INSTANTS / WEIGHTAGES
-  if (isRubricInfoQuery || (matchedClass && db.assignments.some((a) => a.classId === matchedClass.id))) {
+  // 10. RUBRIC / WEIGHTAGES
+  if (isRubricInfoQuery) {
     const scopeAsgns = matchedAssignment
       ? [matchedAssignment]
       : matchedClass
       ? db.assignments.filter((a) => a.classId === matchedClass.id)
       : db.assignments;
-
     const rows = [];
     for (const a of scopeAsgns) {
       const cls = classMap.get(a.classId);
@@ -835,9 +1030,8 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         });
       }
     }
-
     return {
-      answer: `Found **${scopeAsgns.length}** assignment(s) with **${rows.length}** total marking instants configured.`,
+      answer: `Found **${scopeAsgns.length}** assignment(s) across **${rows.length}** marking instants.`,
       intent: 'RUBRIC_INFO',
       columns: [
         { key: 'className', label: 'Class' },
@@ -847,54 +1041,81 @@ export async function queryAcademicAssistant(db, requester, rawQuery) {
         { key: 'status', label: 'Weightage' },
       ],
       rows,
+    };
+  }
+
+  // Unmatched open-ended query in offline mode
+  return {
+    answer: `I'm currently running in **Offline Rule Engine** mode (no AI API key connected yet), so I couldn't fully interpret *"${query}"*.\n\n**Connect a free Gemini or Groq API key** using the **Settings (gear icon)** above to unlock full conversational AI over your entire TeamIn database — or try asking about a specific assignment, marking instant, team, or roll number.`,
+    intent: 'UNMATCHED_OFFLINE',
+  };
+}
+
+export async function queryAcademicAssistant(db, requester, rawQuery, history = []) {
+  const query = String(rawQuery || '').trim();
+  if (!query) {
+    return {
+      answer: 'Please enter a question about your classes, teams, assignments, marking instants, or scores.',
+      intent: 'EMPTY',
       poweredBy: 'TeamIn Academic Engine',
     };
   }
 
-  // 8. FALLBACK / OVERALL SUMMARY (+ Optional Gemini Synthesis if GEMINI_API_KEY configured)
-  const deterministicLines = db.teams.map((t) => {
-    const members = allStudents.filter((s) => s.teamId === t.id);
-    const cls = classMap.get(t.classId);
-    const cum = computeTeamCumulativeSummary(t, members, db.assignments, db.evaluations);
-    return `- **${t.name}** (*${cls?.name || 'Class'}*): ${members.length} members | Team Score: \`${cum.teamTotal}/${cum.maxPossible}\``;
-  });
+  // 1. Always compute role guard & verified deterministic table if applicable
+  const deterministic = runDeterministicAnalyzer(db, requester, query, history);
 
-  const baseAnswer = `### TeamIn Institutional Summary\n- **Classes:** ${db.classes.length} | **Teams:** ${db.teams.length} | **Students:** ${allStudents.length} | **Assignments:** ${db.assignments.length}\n\n${deterministicLines.join('\n')}\n\n**Ask specific questions such as:**\n- *"Who all have not yet completed Presentation in Assignment 3?"*\n- *"Which teams have not submitted Assignment 1?"*\n- *"Show team totals for Assignment 2"*`;
-
-  const llmReply = await tryGeminiSynthesis({
-    query,
-    scopedSummaryText: buildCompactContextForLlm(db, requester),
-    deterministicAnswer: baseAnswer,
-  });
-
-  if (llmReply) {
+  // Enforce student privacy rule immediately even when LLM is active
+  if (deterministic.isHardRule) {
     return {
-      answer: llmReply,
-      intent: 'AI_SYNTHESIS',
-      poweredBy: 'TeamIn AI (Gemini + Live DB)',
+      ...deterministic,
+      poweredBy: 'TeamIn Privacy Guard',
+    };
+  }
+
+  // 2. Check if real LLM credentials (Gemini / Groq / OpenAI) are active
+  const creds = resolveAiCredentials();
+  if (creds.configured && creds.apiKey) {
+    const systemContext = buildFullAppContextForAi(db, requester);
+    const verifiedSummary =
+      deterministic.intent !== 'UNMATCHED_OFFLINE'
+        ? `${deterministic.answer}${
+            deterministic.rows?.length
+              ? `\nVerified rows count: ${deterministic.rows.length} (${deterministic.rows
+                  .slice(0, 8)
+                  .map((r) => Object.values(r).join(' | '))
+                  .join('; ')})`
+              : ''
+          }`
+        : '';
+
+    const llmRes = await callRealLlm({
+      provider: creds.provider,
+      apiKey: creds.apiKey,
+      query,
+      history,
+      systemContext,
+      verifiedSummary,
+    });
+
+    if (llmRes.text) {
+      return {
+        ...deterministic,
+        answer: llmRes.text,
+        intent: deterministic.intent === 'UNMATCHED_OFFLINE' ? 'AI_CONVERSATION' : deterministic.intent,
+        poweredBy: llmRes.modelLabel,
+      };
+    }
+
+    // If API call failed (e.g. invalid key or rate limit), return fallback + transparent notice
+    return {
+      ...deterministic,
+      answer: `${deterministic.answer}\n\n> **AI Provider Notice:** ${llmRes.error}`,
+      poweredBy: 'TeamIn Academic Engine (LLM Fallback)',
     };
   }
 
   return {
-    answer: baseAnswer,
-    intent: 'SYSTEM_OVERVIEW',
-    columns: [
-      { key: 'teamName', label: 'Team Name' },
-      { key: 'className', label: 'Class Name' },
-      { key: 'details', label: 'Members' },
-      { key: 'score', label: 'Cumulative Team Total' },
-    ],
-    rows: db.teams.map((t) => {
-      const members = allStudents.filter((s) => s.teamId === t.id);
-      const cls = classMap.get(t.classId);
-      const cum = computeTeamCumulativeSummary(t, members, db.assignments, db.evaluations);
-      return {
-        teamName: t.name,
-        className: cls?.name || 'Class',
-        details: `${members.length} Student(s)`,
-        score: `${cum.teamTotal} / ${cum.maxPossible}`,
-      };
-    }),
-    poweredBy: 'TeamIn Academic Engine',
+    ...deterministic,
+    poweredBy: 'TeamIn Offline Engine (No API Key)',
   };
 }

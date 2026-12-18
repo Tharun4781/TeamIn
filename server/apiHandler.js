@@ -5,7 +5,11 @@ import {
   sanitizeDbForUser,
   saveDb,
 } from './coreDb.js';
-import { queryAcademicAssistant } from './aiAssistant.js';
+import {
+  getAiConfigStatus,
+  queryAcademicAssistant,
+  saveAiConfig,
+} from './aiAssistant.js';
 import { getAssignmentTotalWeightage } from '../shared/grading.js';
 import {
   fetchGDriveMediaStream,
@@ -677,7 +681,25 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     return true;
   }
 
-  // 11. AI ACADEMIC ASSISTANT ENDPOINT
+  // 11. AI ACADEMIC ASSISTANT ENDPOINTS
+  if (pathname === '/api/assistant/config' && method === 'GET') {
+    sendJson(res, 200, getAiConfigStatus());
+    return true;
+  }
+
+  if (pathname === '/api/assistant/config' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can configure AI API keys.' });
+      return true;
+    }
+    const status = saveAiConfig({ apiKey: body.apiKey, provider: body.provider });
+    sendJson(res, 200, { success: true, ...status });
+    return true;
+  }
+
   if (pathname === '/api/assistant/query' && method === 'POST') {
     const body = await parseJsonBody(req);
     const db = getDb();
@@ -686,7 +708,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 401, { error: 'Authentication required to query the TeamIn AI Assistant.' });
       return true;
     }
-    const result = await queryAcademicAssistant(db, requester, body.query);
+    const result = await queryAcademicAssistant(db, requester, body.query, body.history);
     sendJson(res, 200, result);
     return true;
   }
