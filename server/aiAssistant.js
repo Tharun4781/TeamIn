@@ -361,6 +361,57 @@ function buildFullAppContextForAi(db, requester) {
   return lines.join('\n');
 }
 
+let cachedGroqModels = { apiKey: '', fetchedAt: 0, models: [] };
+
+async function getGroqChatModelCandidates(apiKey) {
+  const preferredOrder = [
+    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b',
+    'qwen/qwen3-32b',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'llama-3.1-8b-instant',
+    'openai/gpt-oss-20b',
+  ];
+
+  const now = Date.now();
+  let available = [];
+
+  if (cachedGroqModels.apiKey === apiKey && now - cachedGroqModels.fetchedAt < 5 * 60 * 1000) {
+    available = cachedGroqModels.models;
+  } else {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const excludedSubstrings = ['whisper', 'orpheus', 'prompt-guard', 'safeguard', 'tts', 'audio'];
+        available = (json.data || [])
+          .filter((m) => m && m.id && m.active !== false)
+          .map((m) => m.id)
+          .filter((id) => !excludedSubstrings.some((ex) => id.toLowerCase().includes(ex)));
+        cachedGroqModels = { apiKey, fetchedAt: now, models: available };
+      }
+    } catch {
+      // fall back to static preferred list
+    }
+  }
+
+  if (available.length > 0) {
+    const ordered = preferredOrder.filter((id) => available.includes(id));
+    const extras = available.filter((id) => !ordered.includes(id));
+    return [...ordered, ...extras];
+  }
+  return preferredOrder;
+}
+
+function cleanLlmResponseText(raw) {
+  return String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
+
 async function callRealLlm({ provider, apiKey, query, history, systemContext, verifiedSummary }) {
   const safeHistory = Array.isArray(history)
     ? history.slice(-8).filter((h) => h && (h.role === 'user' || h.role === 'assistant') && h.text)
@@ -388,29 +439,40 @@ ${verifiedSummary ? `\nPRE-VERIFIED ANALYTICAL CHECK FOR THIS QUERY:\n${verified
         { role: 'user', parts: [{ text: query }] },
       ];
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents,
-            generationConfig: {
-              temperature: 0.35,
-              maxOutputTokens: 1200,
-            },
-          }),
-        }
-      );
+      const geminiModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
+      let lastError = 'Gemini request failed';
 
-      if (!res.ok) {
+      for (const model of geminiModels) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents,
+              generationConfig: {
+                temperature: 0.35,
+                maxOutputTokens: 1200,
+              },
+            }),
+          }
+        );
+
+        if (res.ok) {
+          const data = await res.json();
+          const text = cleanLlmResponseText(data?.candidates?.[0]?.content?.parts?.[0]?.text);
+          if (text) return { text, modelLabel: `Gemini (${model})` };
+          lastError = `Empty response from ${model}`;
+          continue;
+        }
+
         const errBody = await res.text().catch(() => '');
-        return { error: `Gemini API HTTP ${res.status}: ${errBody.slice(0, 180)}` };
+        lastError = `Gemini API HTTP ${res.status}: ${errBody.slice(0, 180)}`;
+        if (res.status !== 404) break;
       }
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      return text ? { text: String(text).trim(), modelLabel: 'Gemini 2.5 Flash' } : { error: 'Empty response from Gemini API' };
+
+      return { error: lastError };
     }
 
     // OpenAI or Groq OpenAI-compatible chat completions
@@ -418,7 +480,10 @@ ${verifiedSummary ? `\nPRE-VERIFIED ANALYTICAL CHECK FOR THIS QUERY:\n${verified
       provider === 'groq'
         ? 'https://api.groq.com/openai/v1/chat/completions'
         : 'https://api.openai.com/v1/chat/completions';
-    const model = provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini';
+    const candidateModels =
+      provider === 'groq'
+        ? await getGroqChatModelCandidates(apiKey)
+        : ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'];
 
     const messages = [
       { role: 'system', content: systemInstruction },
@@ -429,29 +494,42 @@ ${verifiedSummary ? `\nPRE-VERIFIED ANALYTICAL CHECK FOR THIS QUERY:\n${verified
       { role: 'user', content: query },
     ];
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: 0.35,
-        max_tokens: 1200,
-      }),
-    });
+    let lastError = `${provider.toUpperCase()} request failed`;
 
-    if (!res.ok) {
+    for (const model of candidateModels.slice(0, 4)) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: 0.35,
+          max_tokens: 1200,
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const text = cleanLlmResponseText(data?.choices?.[0]?.message?.content);
+        if (text) {
+          return {
+            text,
+            modelLabel: `${provider === 'groq' ? 'Groq' : 'OpenAI'} (${model})`,
+          };
+        }
+        lastError = `Empty response from ${model}`;
+        continue;
+      }
+
       const errBody = await res.text().catch(() => '');
-      return { error: `${provider.toUpperCase()} API HTTP ${res.status}: ${errBody.slice(0, 180)}` };
+      lastError = `${provider.toUpperCase()} API HTTP ${res.status}: ${errBody.slice(0, 200)}`;
+      if (![400, 404].includes(res.status)) break;
     }
-    const data = await res.json();
-    const text = data?.choices?.[0]?.message?.content;
-    return text
-      ? { text: String(text).trim(), modelLabel: provider === 'groq' ? 'Groq Llama 3.3 70B' : 'OpenAI GPT-4o-mini' }
-      : { error: `Empty response from ${provider}` };
+
+    return { error: lastError };
   } catch (err) {
     return { error: err?.message || 'LLM request failed' };
   }
@@ -1107,10 +1185,14 @@ export async function queryAcademicAssistant(db, requester, rawQuery, history = 
     }
 
     // If API call failed (e.g. invalid key or rate limit), return fallback + transparent notice
+    const baseMsg =
+      deterministic.intent === 'UNMATCHED_OFFLINE'
+        ? `Could not obtain a response from your **${creds.provider.toUpperCase()}** API provider.`
+        : deterministic.answer;
     return {
       ...deterministic,
-      answer: `${deterministic.answer}\n\n> **AI Provider Notice:** ${llmRes.error}`,
-      poweredBy: 'TeamIn Academic Engine (LLM Fallback)',
+      answer: `${baseMsg}\n\n> **AI Provider Error (${creds.provider.toUpperCase()}):** ${llmRes.error}`,
+      poweredBy: 'TeamIn Academic Engine (LLM Error Fallback)',
     };
   }
 
