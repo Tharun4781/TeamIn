@@ -96,6 +96,93 @@ export const ECE_STUDENTS = [
   { roll: '715526106177', name: 'YOGAMALENI R', dob: '18022009' },
 ];
 
+export const ECE_C_TEAMS_CONFIG = [
+  {
+    id: 'team-ecec-1',
+    name: 'Team 1 — Brainstormers',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 6 • SDG Impact: Improper Segregation of Wastes | IdeaLab: System to maintain lendable lab components/tools and space usage',
+    memberRolls: ['715526106120', '715526106150', '715526106152', '715526106173', '715526106163', '715526106133'],
+  },
+  {
+    id: 'team-ecec-2',
+    name: 'Team 2 — VISION 6',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 15 • SDG Impact: Improper Waste Segregation & Plastic Pollution | IdeaLab: Difficulty in accessing timetable and venue of people/classes/events in the college',
+    memberRolls: ['715526106143', '715526106134', '715526106174', '715526106124', '715526106164', '715526106153'],
+  },
+  {
+    id: 'team-ecec-3',
+    name: 'Team 3 — Technotainment',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 7 • SDG Impact: Electricity wastage in classroom | IdeaLab: Need for a support system to assist students to manage deadlines and tasks',
+    memberRolls: ['715526106168', '715526106129', '715526106165', '715526106175', '715526106135', '715526106144'],
+  },
+  {
+    id: 'team-ecec-4',
+    name: 'Team 4 — Hexa Snipers™',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'IdeaLab: Stocks maintenance at home — food, ready to eat and snacks/nuts to make the best use before expiry and fill stocks in time',
+    memberRolls: ['715526106155', '715526106145', '715526106166', '715526106126', '715526106151'],
+  },
+  {
+    id: 'team-ecec-5',
+    name: 'Team 5 — THE SORCERERS',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 3 • SDG Impact: Lack of Canteen Cleanliness | IdeaLab: Support system to assist faculty members to manage deadlines, attendance reports and tasks',
+    memberRolls: ['715526106156', '715526106127', '715526106167', '715526106177', '715526106137', '715526106146'],
+  },
+  {
+    id: 'team-ecec-6',
+    name: 'Team 6 — SILVER EAGLES',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 4 • SDG Impact: Difficulty of Bio-background students in learning CS & Tech | IdeaLab: Teaching learning lacks interaction and fun',
+    memberRolls: ['715526106128', '715526106125', '715526106176', '715526106138', '715526106147', '715526106157'],
+  },
+  {
+    id: 'team-ecec-7',
+    name: 'Team 7 — INNOVIBE',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 8 • SDG Impact: Students struggle to identify skills & opportunities | IdeaLab: Team Assessment and Consolidation is hard',
+    memberRolls: ['715526106148', '715526106154', '715526106139', '715526106158', '715526106169', '715526106136'],
+  },
+  {
+    id: 'team-ecec-8',
+    name: 'Team 8 — Daring Dominators',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 5 • SDG Impact: Fear of reporting incidents & committee awareness | IdeaLab: Solutions to remind about occasions (like birthdays)',
+    memberRolls: ['715526106159', '715526106149', '715526106170', '715526106119', '715526106122', '715526106130'],
+  },
+  {
+    id: 'team-ecec-9',
+    name: 'Team 9 — TECH NOVICE',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 9 • SDG Impact: Lack of campus fire monitoring system | IdeaLab: Campus Lost-and-Found Assistance (struggling to find lost items)',
+    memberRolls: ['715526106131', '715526106141', '715526106160', '715526106171', '715526106142', '715526106123'],
+  },
+  {
+    id: 'team-ecec-10',
+    name: 'Team 10 — Venture5',
+    classId: DEFAULT_CLASS_ID,
+    description:
+      'SDG 10 • SDG Impact: Sound-dependent home alerts for deaf/hard-of-hearing safety | IdeaLab: Student-to-student help and resource sharing',
+    memberRolls: ['715526106140', '715526106161', '715526106172', '715526106132', '715526106121'],
+  },
+];
+
+export const ECE_C_ROLL_TEAM_MAP = new Map(
+  ECE_C_TEAMS_CONFIG.flatMap((t) => t.memberRolls.map((roll) => [roll, t.id]))
+);
+
 export function createInitialDatabase() {
   const defaultClass = {
     id: DEFAULT_CLASS_ID,
@@ -117,49 +204,27 @@ export function createInitialDatabase() {
     bio: 'Faculty Instructor & Program Administrator',
   };
 
-  const initialTeams = [
-    {
-      id: 'team-iot',
-      name: 'Team Alpha — IoT & Embedded Robotics',
-      classId: DEFAULT_CLASS_ID,
-      description: 'Embedded microcontrollers, telemetry, and autonomous sensor integration.',
-      createdAt: '2026-11-01',
-    },
-    {
-      id: 'team-vlsi',
-      name: 'Team Beta — VLSI & Silicon Architecture',
-      classId: DEFAULT_CLASS_ID,
-      description: 'RTL design, digital verification, and FPGA hardware architecture.',
-      createdAt: '2026-11-01',
-    },
-    {
-      id: 'team-dsp',
-      name: 'Team Gamma — Signal Processing & RF',
-      classId: DEFAULT_CLASS_ID,
-      description: 'Digital filtering, spectral analysis, and wireless communication systems.',
-      createdAt: '2026-11-01',
-    },
-  ];
+  const initialTeams = ECE_C_TEAMS_CONFIG.map(({ id, name, classId, description }) => ({
+    id,
+    name,
+    classId,
+    description,
+    createdAt: '2026-11-01',
+  }));
 
-  const students = ECE_STUDENTS.map((s, idx) => {
-    let teamId = 'team-iot';
-    if (idx >= 20 && idx < 40) teamId = 'team-vlsi';
-    else if (idx >= 40) teamId = 'team-dsp';
-
-    return {
-      id: `u-${s.roll}`,
-      username: s.roll,
-      password: s.dob,
-      name: s.name,
-      role: 'student',
-      roll: s.roll,
-      dob: s.dob,
-      section: defaultClass.name,
-      classId: DEFAULT_CLASS_ID,
-      teamId,
-      bio: `Roll No: ${s.roll}`,
-    };
-  });
+  const students = ECE_STUDENTS.map((s) => ({
+    id: `u-${s.roll}`,
+    username: s.roll,
+    password: s.dob,
+    name: s.name,
+    role: 'student',
+    roll: s.roll,
+    dob: s.dob,
+    section: defaultClass.name,
+    classId: DEFAULT_CLASS_ID,
+    teamId: ECE_C_ROLL_TEAM_MAP.get(s.roll) || null,
+    bio: `Roll No: ${s.roll}`,
+  }));
 
   return {
     classes: [defaultClass],

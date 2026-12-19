@@ -1081,7 +1081,7 @@ export function App() {
                           <td className="px-5 py-3.5">
                             <div className="text-sm font-semibold text-slate-900">{team.name}</div>
                             {team.description && (
-                              <div className="text-xs text-slate-500 truncate max-w-md">
+                              <div className="text-xs text-slate-500 max-w-xl leading-snug mt-0.5">
                                 {team.description}
                               </div>
                             )}

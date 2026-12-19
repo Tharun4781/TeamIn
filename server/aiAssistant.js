@@ -320,7 +320,7 @@ function buildFullAppContextForAi(db, requester) {
     const members = allStudents.filter((s) => s.teamId === t.id);
     const cum = computeTeamCumulativeSummary(t, members, db.assignments, db.evaluations);
     lines.push(
-      `- ${t.name} | Class: ${cls?.name || 'Unknown'} | Members: ${members.length} | Cumulative Team Total: ${cum.teamTotal}/${cum.maxPossible}`
+      `- ${t.name} | Class: ${cls?.name || 'Unknown'} | Members: ${members.length} | Cumulative Team Total: ${cum.teamTotal}/${cum.maxPossible}${t.description ? ` | Focus/SDG: ${t.description}` : ''}`
     );
   }
 
