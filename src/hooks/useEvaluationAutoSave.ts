@@ -267,6 +267,46 @@ export function useEvaluationAutoSave({
     });
   };
 
+  const applyBatchScores = useCallback(
+    (scoresByStudentId: Record<string, Record<string, InstantScoreEntry>>) => {
+      const entries = Object.entries(scoresByStudentId);
+      if (entries.length === 0) return;
+
+      const nextMap = { ...localEditsRef.current };
+      const keysToClear = new Set<string>();
+
+      for (const [studentId, nextScores] of entries) {
+        const base = buildLatestEffectiveScores(studentId, nextMap[studentId]);
+        nextMap[studentId] = { ...base, ...nextScores };
+        editRevisionsRef.current[studentId] = (editRevisionsRef.current[studentId] || 0) + 1;
+        for (const instantId of Object.keys(nextScores)) {
+          keysToClear.add(`${studentId}::${instantId}`);
+        }
+      }
+
+      if (keysToClear.size > 0) {
+        setRawDrafts((prev) => {
+          let changed = false;
+          const copy = { ...prev };
+          for (const k of keysToClear) {
+            if (k in copy) {
+              delete copy[k];
+              changed = true;
+            }
+          }
+          return changed ? copy : prev;
+        });
+      }
+
+      localEditsRef.current = nextMap;
+      setLocalEdits(nextMap);
+      setAutoSaveState('pending');
+      setSaveErrorMsg('');
+      setEditRevision((v) => v + 1);
+    },
+    [buildLatestEffectiveScores]
+  );
+
   const flushIfDirty = async () => {
     if (Object.keys(localEditsRef.current).length > 0 && !inFlightSaveRef.current) {
       await flushEvaluations({ silent: true });
@@ -285,6 +325,7 @@ export function useEvaluationAutoSave({
     handleMarkInputChange,
     handleMarkInputBlur,
     handleToggleCompleted,
+    applyBatchScores,
     flushEvaluations,
     flushIfDirty,
   };

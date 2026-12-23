@@ -81,3 +81,13 @@ export function getSubmissionDueStatus(
   submissions: any[],
   nowMs?: number
 ): 'turned_in_on_time' | 'turned_in_late' | 'missing' | 'assigned' | 'closed';
+export function buildTeamOverallScoreDistribution(
+  assignment: any,
+  memberIds: string[],
+  overallScore: number,
+  mode?: 'split' | 'same'
+): {
+  perStudentScore: number;
+  expectedTeamTotal: number;
+  memberScoresById: Record<string, Record<string, { marks: number; completed: boolean }>>;
+};

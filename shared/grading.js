@@ -312,3 +312,53 @@ export function getSubmissionDueStatus(assignment, submissions, nowMs = Date.now
   if (dueMs !== null && nowMs > dueMs) return 'missing';
   return 'assigned';
 }
+
+/**
+ * Distributes an overall team score out of 100 across team members and rubric instants.
+ * - mode 'split': divides the overall score equally among members (e.g. 90 across 6 = 15/100 each, sum ~90).
+ * - mode 'same': applies the overall score directly to every member (e.g. 90 across 6 = 90/100 each, sum 540).
+ * Rubric instants are filled proportionally to each instant's maxMarks so weighted totals match accurately.
+ */
+export function buildTeamOverallScoreDistribution(
+  assignment,
+  memberIds,
+  overallScore,
+  mode = 'split'
+) {
+  const safeIds = Array.isArray(memberIds) ? memberIds.map(String) : [];
+  const instants = Array.isArray(assignment?.instants) ? assignment.instants : [];
+  const num = Number(overallScore);
+
+  if (safeIds.length === 0 || instants.length === 0 || !Number.isFinite(num)) {
+    return { perStudentScore: 0, expectedTeamTotal: 0, memberScoresById: {} };
+  }
+
+  const clamped = round2(Math.max(0, Math.min(100, num)));
+  const perStudentScore = mode === 'same' ? clamped : round2(clamped / safeIds.length);
+  const totalWeightage = getAssignmentTotalWeightage(assignment) || 100;
+  const ratio = Math.max(0, Math.min(1, perStudentScore / totalWeightage));
+
+  const templateScores = {};
+  for (const inst of instants) {
+    const maxMarks = Math.max(0.01, Number(inst.maxMarks) || 10);
+    templateScores[inst.id] = {
+      marks: round2(Math.max(0, Math.min(maxMarks, ratio * maxMarks))),
+      completed: true,
+    };
+  }
+
+  const memberScoresById = {};
+  for (const studentId of safeIds) {
+    const copy = {};
+    for (const [instId, entry] of Object.entries(templateScores)) {
+      copy[instId] = { ...entry };
+    }
+    memberScoresById[studentId] = copy;
+  }
+
+  return {
+    perStudentScore,
+    expectedTeamTotal: round2(perStudentScore * safeIds.length),
+    memberScoresById,
+  };
+}

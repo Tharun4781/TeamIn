@@ -25,6 +25,7 @@ import type {
 import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
 import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
 import { MediaPreview } from './MediaPreview';
+import { TeamOverallScoreBar } from './TeamOverallScoreBar';
 
 interface MatrixEvaluationViewProps {
   assignment: Assignment;
@@ -83,6 +84,7 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     handleMarkInputChange,
     handleMarkInputBlur,
     handleToggleCompleted,
+    applyBatchScores,
     flushEvaluations,
     flushIfDirty,
   } = useEvaluationAutoSave({
@@ -303,6 +305,17 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Overall Team Score (/100) Quick Split / Broadcast Bar */}
+        {members.length > 0 && assignment.instants.length > 0 && (
+          <div className="px-5 py-2.5 bg-white border-b border-slate-200">
+            <TeamOverallScoreBar
+              assignment={assignment}
+              memberIds={members.map((m) => m.id)}
+              onApplyBatchScores={applyBatchScores}
+            />
+          </div>
+        )}
 
         {/* Member Matrix Table */}
         <div className="overflow-x-auto">

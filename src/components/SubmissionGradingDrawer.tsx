@@ -30,6 +30,7 @@ import {
 import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
 import { MediaPreview } from './MediaPreview';
 import { CommentBankPopover } from './CommentBankPopover';
+import { TeamOverallScoreBar } from './TeamOverallScoreBar';
 
 interface SubmissionGradingDrawerProps {
   team: Team;
@@ -134,6 +135,7 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
     handleMarkInputChange,
     handleMarkInputBlur,
     handleToggleCompleted,
+    applyBatchScores,
     flushEvaluations,
     flushIfDirty,
   } = useEvaluationAutoSave({
@@ -547,6 +549,15 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                 {teamTotal} <span className="text-xs font-normal text-slate-500">/ {teamMax}</span>
               </div>
             </div>
+
+            {members.length > 0 && assignment.instants.length > 0 && (
+              <TeamOverallScoreBar
+                assignment={assignment}
+                memberIds={members.map((m) => m.id)}
+                compact
+                onApplyBatchScores={applyBatchScores}
+              />
+            )}
 
             {/* Compact Rubric Mark Sheet */}
             <div className="space-y-2.5">
