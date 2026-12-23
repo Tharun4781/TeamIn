@@ -26,7 +26,7 @@ interface SubmissionPostCardProps {
   submitter?: User;
   isGraded?: boolean;
   comments?: AdminComment[];
-  onEvaluateAssignment?: (assignmentId: string) => void;
+  onReviewTeam?: (teamId: string, assignmentId: string, submissionId: string) => void;
   onOpenTeamProfile?: (teamId: string) => void;
   onPostAdminComment?: (payload: {
     assignmentId: string;
@@ -49,7 +49,7 @@ export const SubmissionPostCard: React.FC<SubmissionPostCardProps> = ({
   submitter,
   isGraded = false,
   comments = [],
-  onEvaluateAssignment,
+  onReviewTeam,
   onOpenTeamProfile,
   onPostAdminComment,
   onDeleteAdminComment,
@@ -141,14 +141,14 @@ export const SubmissionPostCard: React.FC<SubmissionPostCardProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {onEvaluateAssignment && assignment && (
+          {onReviewTeam && team && assignment && (
             <button
               type="button"
-              onClick={() => onEvaluateAssignment(assignment.id)}
+              onClick={() => onReviewTeam(team.id, assignment.id, submission.id)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
             >
               <ClipboardList className="w-3.5 h-3.5" />
-              <span>Grade in Matrix</span>
+              <span>{isGraded ? 'Review & Edit Marks' : 'View & Grade'}</span>
             </button>
           )}
         </div>

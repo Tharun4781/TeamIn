@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
   ArrowLeft,
   Save,
@@ -23,6 +23,7 @@ import type {
   User,
 } from '../types';
 import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
+import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
 import { MediaPreview } from './MediaPreview';
 
 interface MatrixEvaluationViewProps {
@@ -64,241 +65,36 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     (s) => !s.teamId || !classTeams.some((t) => t.id === s.teamId)
   );
 
-  // Local uncommitted score edits layered over server evaluation records
-  const [localEdits, setLocalEdits] = useState<Record<string, Record<string, InstantScoreEntry>>>({});
-  const [rawDrafts, setRawDrafts] = useState<Record<string, string>>({});
-  const [editRevision, setEditRevision] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle');
-  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
-  const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [filterTeamId, setFilterTeamId] = useState<string>('ALL');
 
-  // Refs for race-safe background auto-save & 2D keyboard navigation
-  const localEditsRef = useRef<Record<string, Record<string, InstantScoreEntry>>>({});
-  const editRevisionsRef = useRef<Record<string, number>>({});
-  const inFlightSaveRef = useRef(false);
-  const queuedSaveRef = useRef(false);
-  const appEvaluationsRef = useRef(appState.evaluations);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  useEffect(() => {
-    appEvaluationsRef.current = appState.evaluations;
-  }, [appState.evaluations]);
-
-  const dirtyStudentIds = Object.keys(localEdits);
-
-  // Pure render-safe helper (reads props/state only)
-  const getStudentEffectiveScores = (studentId: string): Record<string, InstantScoreEntry> => {
-    const serverEv = appState.evaluations.find(
-      (e) => e.assignmentId === assignment.id && e.studentId === studentId
-    );
-    return {
-      ...(serverEv?.scores || {}),
-      ...(localEdits[studentId] || {}),
-    };
-  };
-
-  // Event/effect-only helper (reads latest refs for async flush & rapid typing)
-  const buildLatestEffectiveScores = useCallback(
-    (studentId: string, pendingForStudent?: Record<string, InstantScoreEntry>): Record<string, InstantScoreEntry> => {
-      const serverEv = appEvaluationsRef.current.find(
-        (e) => e.assignmentId === assignment.id && e.studentId === studentId
-      );
-      return {
-        ...(serverEv?.scores || {}),
-        ...(pendingForStudent ?? localEditsRef.current[studentId] ?? {}),
-      };
-    },
-    [assignment.id]
-  );
-
-  const recordStudentEdit = useCallback(
-    (studentId: string, mutate: (current: Record<string, InstantScoreEntry>) => Record<string, InstantScoreEntry>) => {
-      const prevMap = localEditsRef.current;
-      const base = buildLatestEffectiveScores(studentId, prevMap[studentId]);
-      const updated = mutate(base);
-      const nextMap = { ...prevMap, [studentId]: updated };
-      localEditsRef.current = nextMap;
-      editRevisionsRef.current[studentId] = (editRevisionsRef.current[studentId] || 0) + 1;
-      setLocalEdits(nextMap);
-      setAutoSaveState('pending');
-      setSaveErrorMsg('');
-      setEditRevision((v) => v + 1);
-    },
-    [buildLatestEffectiveScores]
-  );
-
-  const flushEvaluations = useCallback(
-    async function performFlush({ silent = true, forceAll = false }: { silent?: boolean; forceAll?: boolean } = {}) {
-      if (inFlightSaveRef.current) {
-        queuedSaveRef.current = true;
-        return;
-      }
-
-      const snapshotMap = localEditsRef.current;
-      let targetIds = Object.keys(snapshotMap);
-      if (targetIds.length === 0) {
-        if (!forceAll) return;
-        targetIds = classStudents.map((s) => s.id);
-      }
-      if (targetIds.length === 0) return;
-
-      const sentRevisions: Record<string, number> = {};
-      const records = targetIds.map((studentId) => {
-        sentRevisions[studentId] = editRevisionsRef.current[studentId] || 0;
-        return {
-          studentId,
-          scores: buildLatestEffectiveScores(studentId, snapshotMap[studentId]),
-        };
-      });
-
-      inFlightSaveRef.current = true;
-      setSaving(true);
-      setAutoSaveState('saving');
-      setSaveErrorMsg('');
-
-      try {
-        await onSaveBulkEvaluations(assignment.id, records, { silent });
-
-        // Clear only records whose revision did not advance while the save request was in flight
-        const remaining: Record<string, Record<string, InstantScoreEntry>> = {};
-        for (const [sid, entries] of Object.entries(localEditsRef.current)) {
-          const currentRev = editRevisionsRef.current[sid] || 0;
-          if (!(sid in sentRevisions) || currentRev > sentRevisions[sid]) {
-            remaining[sid] = entries;
-          }
-        }
-        localEditsRef.current = remaining;
-        setLocalEdits(remaining);
-
-        if (Object.keys(remaining).length === 0) {
-          setAutoSaveState('saved');
-          setLastSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-        } else {
-          setAutoSaveState('pending');
-          queuedSaveRef.current = true;
-        }
-      } catch (err: any) {
-        setAutoSaveState('error');
-        setSaveErrorMsg(err?.message || 'Could not save marks.');
-      } finally {
-        inFlightSaveRef.current = false;
-        setSaving(false);
-        if (queuedSaveRef.current) {
-          queuedSaveRef.current = false;
-          void performFlush({ silent: true });
-        }
-      }
-    },
-    [assignment.id, buildLatestEffectiveScores, classStudents, onSaveBulkEvaluations]
-  );
-
-  // Debounced auto-save after any mark or status change
-  useEffect(() => {
-    if (editRevision === 0 || Object.keys(localEditsRef.current).length === 0) return;
-    const timer = setTimeout(() => {
-      void flushEvaluations({ silent: true });
-    }, 550);
-    return () => clearTimeout(timer);
-  }, [editRevision, flushEvaluations]);
-
-  const flushOnUnmountRef = useRef(flushEvaluations);
-  useEffect(() => {
-    flushOnUnmountRef.current = flushEvaluations;
-  }, [flushEvaluations]);
-
-  useEffect(() => {
-    return () => {
-      if (Object.keys(localEditsRef.current).length > 0 && !inFlightSaveRef.current) {
-        void flushOnUnmountRef.current({ silent: true });
-      }
-    };
-  }, []);
+  const {
+    localEdits,
+    rawDrafts,
+    saving,
+    autoSaveState,
+    lastSavedAt,
+    saveErrorMsg,
+    dirtyStudentIds,
+    getStudentEffectiveScores,
+    handleMarkInputChange,
+    handleMarkInputBlur,
+    handleToggleCompleted,
+    flushEvaluations,
+    flushIfDirty,
+  } = useEvaluationAutoSave({
+    assignmentId: assignment.id,
+    evaluations: appState.evaluations,
+    fallbackStudentIds: classStudents.map((s) => s.id),
+    onSaveBulkEvaluations,
+  });
 
   const handleBackWithFlush = async () => {
-    if (Object.keys(localEditsRef.current).length > 0 && !inFlightSaveRef.current) {
-      await flushEvaluations({ silent: true });
-    }
+    await flushIfDirty();
     onBack();
-  };
-
-  const handleMarkInputChange = (
-    studentId: string,
-    instantId: string,
-    maxMarks: number,
-    rawInput: string
-  ) => {
-    const cellKey = `${studentId}::${instantId}`;
-    const trimmed = rawInput.trim();
-
-    if (trimmed === '') {
-      setRawDrafts((prev) => {
-        if (!(cellKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[cellKey];
-        return copy;
-      });
-      recordStudentEdit(studentId, (base) => ({
-        ...base,
-        [instantId]: { marks: null, completed: false },
-      }));
-      return;
-    }
-
-    if (!/^\d*\.?\d*$/.test(trimmed)) {
-      return;
-    }
-
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) && trimmed !== '.') {
-      return;
-    }
-
-    const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(maxMarks, parsed)) : null;
-
-    if (trimmed.endsWith('.') || (Number.isFinite(parsed) && parsed <= maxMarks && trimmed !== String(clamped))) {
-      setRawDrafts((prev) => ({ ...prev, [cellKey]: trimmed }));
-    } else {
-      setRawDrafts((prev) => {
-        if (!(cellKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[cellKey];
-        return copy;
-      });
-    }
-
-    if (clamped !== null) {
-      recordStudentEdit(studentId, (base) => ({
-        ...base,
-        [instantId]: { marks: clamped, completed: true },
-      }));
-    }
-  };
-
-  const handleMarkInputBlur = (cellKey: string) => {
-    setRawDrafts((prev) => {
-      if (!(cellKey in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[cellKey];
-      return copy;
-    });
-  };
-
-  const handleToggleCompleted = (studentId: string, instantId: string) => {
-    recordStudentEdit(studentId, (base) => {
-      const cur = base[instantId] || { marks: null, completed: false };
-      const nextCompleted = !cur.completed;
-      return {
-        ...base,
-        [instantId]: {
-          marks: nextCompleted ? cur.marks : null,
-          completed: nextCompleted,
-        },
-      };
-    });
   };
 
   const handleSaveAll = async () => {

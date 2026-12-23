@@ -17,7 +17,7 @@ interface TeamProfileViewProps {
   appState: AppState;
   onBack: () => void;
   onEditTeam: (team: Team) => void;
-  onEvaluateAssignment: (assignmentId: string) => void;
+  onReviewTeam: (teamId: string, assignmentId: string, submissionId?: string) => void;
   onPostAdminComment: (payload: {
     assignmentId: string;
     targetType: 'team' | 'student' | 'submission';
@@ -32,7 +32,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   appState,
   onBack,
   onEditTeam,
-  onEvaluateAssignment,
+  onReviewTeam,
   onPostAdminComment,
   onDeleteAdminComment,
 }) => {
@@ -231,11 +231,11 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                 <div className="border-t border-slate-100 pt-2.5 flex justify-end">
                   <button
                     type="button"
-                    onClick={() => onEvaluateAssignment(pa.assignment.id)}
+                    onClick={() => onReviewTeam(team.id, pa.assignment.id)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded"
                   >
                     <ClipboardList className="w-3.5 h-3.5" />
-                    <span>Open Grading Matrix</span>
+                    <span>Review &amp; Grade</span>
                   </button>
                 </div>
               </div>
@@ -299,7 +299,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                   assignment={asgn}
                   submitter={submitter}
                   isGraded={isGraded}
-                  onEvaluateAssignment={onEvaluateAssignment}
+                  onReviewTeam={onReviewTeam}
                 />
               );
             })}

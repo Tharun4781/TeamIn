@@ -39,6 +39,7 @@ import { MatrixEvaluationView } from './components/MatrixEvaluationView';
 import { TeamProfileView } from './components/TeamProfileView';
 import { StudentDashboardView } from './components/StudentDashboardView';
 import { SubmissionPostCard } from './components/SubmissionPostCard';
+import { SubmissionGradingDrawer } from './components/SubmissionGradingDrawer';
 import { AcademicAssistantPanel } from './components/AcademicAssistantPanel';
 import {
   ClassModal,
@@ -88,6 +89,15 @@ export function App() {
   const [submissionsOnlyUngraded, setSubmissionsOnlyUngraded] = useState<boolean>(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{
+    teamId: string;
+    assignmentId: string;
+    submissionId?: string;
+  } | null>(null);
+
+  const openReviewDrawer = (teamId: string, assignmentId: string, submissionId?: string) => {
+    setReviewTarget({ teamId, assignmentId, submissionId });
+  };
 
   const knownApprovedSubIdsRef = useRef<Set<string> | null>(null);
 
@@ -233,6 +243,7 @@ export function App() {
     knownApprovedSubIdsRef.current = null;
     setCurrentUser(null);
     setAppState(EMPTY_STATE);
+    setReviewTarget(null);
     setIsAssistantOpen(false);
     setTeacherView('overview');
   };
@@ -769,10 +780,7 @@ export function App() {
               setTeamToEdit(t);
               setIsTeamModalOpen(true);
             }}
-            onEvaluateAssignment={(asgnId) => {
-              setSelectedAssignmentId(asgnId);
-              setTeacherView('evaluate');
-            }}
+            onReviewTeam={openReviewDrawer}
             onPostAdminComment={handlePostAdminComment}
             onDeleteAdminComment={handleDeleteAdminComment}
           />
@@ -884,10 +892,7 @@ export function App() {
                         setSelectedTeamId(teamId);
                         setTeacherView('team-profile');
                       }}
-                      onEvaluateAssignment={(asgnId) => {
-                        setSelectedAssignmentId(asgnId);
-                        setTeacherView('evaluate');
-                      }}
+                      onReviewTeam={openReviewDrawer}
                       onPostAdminComment={handlePostAdminComment}
                       onDeleteAdminComment={handleDeleteAdminComment}
                     />
@@ -998,7 +1003,20 @@ export function App() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSubmissionsAsgnFilter(asgn.id);
+                              setSelectedClassFilter(asgn.classId);
+                              setTeacherView('submissions');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-md"
+                          >
+                            <Inbox className="w-3.5 h-3.5" />
+                            <span>View Posts</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
@@ -1007,7 +1025,7 @@ export function App() {
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-md"
                           >
-                            <span>Evaluate Matrix</span>
+                            <span>Full Matrix</span>
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
 
@@ -1457,19 +1475,26 @@ export function App() {
                           </td>
                           <td className="px-5 py-3.5 text-center whitespace-nowrap">
                             {teamApprovedSubs.length > 0 ? (
-                              <span
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border ${
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const firstSub = teamApprovedSubs[0];
+                                  openReviewDrawer(team.id, firstSub.assignmentId, firstSub.id);
+                                }}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
                                   hasUngradedSub
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                                 }`}
+                                title="Open post & grade without leaving this tab"
                               >
                                 <FileCheck2 className="w-3.5 h-3.5" />
                                 <span>
                                   {teamApprovedSubs.length} Submitted
                                   {hasUngradedSub ? ' • New' : ''}
                                 </span>
-                              </span>
+                              </button>
                             ) : teamPendingSubs.length > 0 ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">
                                 <Clock className="w-3.5 h-3.5" />
@@ -1494,10 +1519,25 @@ export function App() {
                             <span className="text-xs text-slate-400"> / {cumulative.maxPossible}</span>
                           </td>
                           <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-950">
-                              <span>{teamApprovedSubs.length > 0 ? 'View Post' : 'Open Profile'}</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </span>
+                            {teamApprovedSubs.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const firstSub = teamApprovedSubs[0];
+                                  openReviewDrawer(team.id, firstSub.assignmentId, firstSub.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                              >
+                                <span>View &amp; Grade</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-950">
+                                <span>Open Profile</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1509,6 +1549,28 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Classroom-Style In-Place Post Review & Grading Drawer (No Tab Switch) */}
+      {isTeacher &&
+        reviewTarget &&
+        teamMap.has(reviewTarget.teamId) &&
+        assignmentMap.has(reviewTarget.assignmentId) && (
+          <SubmissionGradingDrawer
+            key={`${reviewTarget.teamId}::${reviewTarget.assignmentId}`}
+            team={teamMap.get(reviewTarget.teamId)!}
+            assignment={assignmentMap.get(reviewTarget.assignmentId)!}
+            initialSubmissionId={reviewTarget.submissionId}
+            appState={appState}
+            onClose={() => setReviewTarget(null)}
+            onOpenFullMatrix={(asgnId) => {
+              setSelectedAssignmentId(asgnId);
+              setTeacherView('evaluate');
+            }}
+            onSaveBulkEvaluations={handleSaveBulkEvaluations}
+            onPostAdminComment={handlePostAdminComment}
+            onDeleteAdminComment={handleDeleteAdminComment}
+          />
+        )}
 
       {/* AI Academic Assistant Slide-over Drawer */}
       <AcademicAssistantPanel
