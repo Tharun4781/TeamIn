@@ -1723,7 +1723,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     const db = getDb();
     const requester = getRequester(db, body.requesterId);
     if (!requester) {
-      sendJson(res, 401, { error: 'Authentication required to query the TeamIn AI Assistant.' });
+      sendJson(res, 401, { error: 'Authentication required to query the ClassOS AI Assistant.' });
       return true;
     }
     const result = await queryAcademicAssistant(db, requester, body.query, body.history);
@@ -1744,7 +1744,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       const clientOrigin =
         req.headers.origin || (req.headers.host ? `${proto}://${req.headers.host}` : undefined);
       const session = await initResumableUploadSession({
-        filename: filename || `teamin-media-${Date.now()}`,
+        filename: filename || `classos-media-${Date.now()}`,
         mimeType: mimeType || 'application/octet-stream',
         fileSize: Number(fileSize) || 0,
         clientOrigin,
@@ -1850,7 +1850,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       const buffer = Buffer.from(cleanBase64, 'base64');
       const uploaded = await uploadMediaToGDrive({
         buffer,
-        filename: filename || `teamin-media-${Date.now()}`,
+        filename: filename || `classos-media-${Date.now()}`,
         mimeType: mimeType || 'image/jpeg',
       });
       sendJson(res, 200, {

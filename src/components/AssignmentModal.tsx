@@ -383,13 +383,13 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
               </label>
               <input
                 type="text"
-                list="teamin-topic-suggestions"
+                list="classos-topic-suggestions"
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 placeholder="e.g., Phase 1 — Empathize, Unit 2"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
               />
-              <datalist id="teamin-topic-suggestions">
+              <datalist id="classos-topic-suggestions">
                 {availableTopics.map((tp) => (
                   <option key={tp} value={tp} />
                 ))}

@@ -62,7 +62,7 @@ const authUrl = `https://accounts.google.com/o/oauth2/auth?` + new URLSearchPara
 }).toString();
 
 console.log('\n' + '='.repeat(64));
-console.log('🔗 GOOGLE DRIVE AUTHORIZATION REFRESH FOR TEAMIN');
+console.log('🔗 GOOGLE DRIVE AUTHORIZATION REFRESH FOR CLASSOS');
 console.log('='.repeat(64));
 console.log('\nOpening authorization page in your browser...');
 console.log('If the browser does not open automatically, click or paste this link:\n');
@@ -148,7 +148,7 @@ const server = http.createServer(async (req, res) => {
       res.end(`
         <div style="font-family: sans-serif; padding: 36px; background: #FAF7EE; border: 4px solid #000; max-width: 580px; margin: 40px auto; box-shadow: 8px 8px 0px #000;">
           <div style="display: inline-block; background: #A3E635; padding: 4px 12px; border: 2px solid #000; font-weight: 800; font-size: 13px; margin-bottom: 14px; text-transform: uppercase;">
-            TeamIn Storage Re-Authorized
+            ClassOS Storage Re-Authorized
           </div>
           <h1 style="margin: 0 0 12px 0; font-size: 26px; font-weight: 900; color: #111;">
             ✅ Google Drive Re-connected!

@@ -77,7 +77,7 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `TeamIn-Gradebook-${(activeClass?.code || 'class').replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
+    a.download = `ClassOS-Gradebook-${(activeClass?.code || 'class').replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

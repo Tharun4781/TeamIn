@@ -62,7 +62,7 @@ import {
   UserModal,
 } from './components/ManagementModals';
 
-const SESSION_KEY = 'teamin_academic_session_v2';
+const SESSION_KEY = 'classos_academic_session_v2';
 
 const EMPTY_STATE: AppState = {
   classes: [],
@@ -262,7 +262,7 @@ export function App() {
       if (data.state) setAppState(data.state);
       setTeacherView('overview');
     } catch {
-      setLoginError('Unable to reach TeamIn server.');
+      setLoginError('Unable to reach ClassOS server.');
     } finally {
       setLoggingIn(false);
     }
@@ -657,12 +657,12 @@ export function App() {
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
           <div className="px-7 pt-7 pb-5 border-b border-slate-100 flex items-center gap-3.5">
             <img
-              src="/teamin-logo-formal.svg"
-              alt="TeamIn Seal"
+              src="/classos-logo.svg"
+              alt="ClassOS Seal"
               className="w-10 h-10 rounded-md shrink-0"
             />
             <div>
-              <h1 className="text-lg font-semibold text-slate-900 tracking-tight">TeamIn</h1>
+              <h1 className="text-lg font-semibold text-slate-900 tracking-tight">ClassOS</h1>
               <p className="text-xs text-slate-500">
                 Academic Team & Rubric Evaluation System
               </p>
@@ -717,7 +717,7 @@ export function App() {
           <div className="px-7 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1">
               <Lock className="w-3 h-3" />
-              TeamIn Portal
+              ClassOS Portal
             </span>
             <span>Academic Portal</span>
           </div>
@@ -799,12 +799,12 @@ export function App() {
             className="flex items-center gap-2 sm:gap-2.5 text-left min-w-0 shrink-0"
           >
             <img
-              src="/teamin-logo-formal.svg"
-              alt="TeamIn"
+              src="/classos-logo.svg"
+              alt="ClassOS"
               className="w-8 h-8 rounded shrink-0"
             />
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 leading-tight truncate">TeamIn</div>
+              <div className="text-sm font-semibold text-slate-900 leading-tight truncate">ClassOS</div>
               <div className="hidden sm:block text-[11px] text-slate-500 leading-tight truncate">
                 {isTeacher ? 'Faculty Administration' : 'Student Portal'}
               </div>

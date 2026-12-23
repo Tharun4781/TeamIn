@@ -665,7 +665,7 @@ function writeDbFileLocally(db) {
     }
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
   } catch (err) {
-    console.error('[TeamIn DB] Error writing local DB file:', err);
+    console.error('[ClassOS DB] Error writing local DB file:', err);
   }
 }
 
@@ -678,7 +678,7 @@ export function getDb() {
       return inMemoryDb;
     }
   } catch (err) {
-    console.error('[TeamIn DB] Error loading local DB file:', err);
+    console.error('[ClassOS DB] Error loading local DB file:', err);
   }
 
   inMemoryDb = createInitialDatabase();
@@ -704,11 +704,11 @@ const cloudInitPromise = (async () => {
       if (!localHasMoreData) {
         inMemoryDb = normalizeDatabase(remoteRaw);
         writeDbFileLocally(inMemoryDb);
-        console.log('[TeamIn DB] Restored live database snapshot from Google Drive.');
+        console.log('[ClassOS DB] Restored live database snapshot from Google Drive.');
       }
     }
   } catch (err) {
-    console.warn('[TeamIn DB] Cloud restore skipped:', err?.message || err);
+    console.warn('[ClassOS DB] Cloud restore skipped:', err?.message || err);
   } finally {
     cloudInitDone = true;
   }
@@ -726,7 +726,7 @@ export function saveDb(db) {
   const snapshot = JSON.parse(JSON.stringify(db));
   cloudSyncChain = cloudSyncChain
     .then(() => saveDbToGDrive(snapshot))
-    .catch((err) => console.warn('[TeamIn DB] Cloud sync error:', err?.message || err));
+    .catch((err) => console.warn('[ClassOS DB] Cloud sync error:', err?.message || err));
   return cloudSyncChain;
 }
 

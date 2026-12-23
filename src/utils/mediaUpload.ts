@@ -93,7 +93,7 @@ export async function uploadFileToDrive(
     throw new Error('Cannot upload an empty file.');
   }
 
-  const safeFilename = filename || `teamin-submission-${Date.now()}`;
+  const safeFilename = filename || `classos-submission-${Date.now()}`;
   const safeMime = mimeType || file.type || 'application/octet-stream';
   const total = file.size;
 

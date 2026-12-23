@@ -260,7 +260,7 @@ function buildFullAppContextForAi(db, requester) {
   const lines = [];
 
   lines.push(`APP RULES:`);
-  lines.push(`- Platform: TeamIn (Formal Academic Team & Rubric Evaluation System)`);
+  lines.push(`- Platform: ClassOS (Formal Academic Team & Rubric Evaluation System)`);
   lines.push(`- Assignment Weightage: All marking instants in an assignment sum to 100%. Weighted mark = (scored/maxMarks)*weightage.`);
   lines.push(`- Team Total Score on an assignment = SUM of all team members' weighted assignment scores.`);
   lines.push(`- Permissions: Only teachers/admins post evaluator comments and view all team profiles.`);
@@ -440,7 +440,7 @@ async function callRealLlm({ provider, apiKey, query, history, systemContext, ve
     ? history.slice(-8).filter((h) => h && (h.role === 'user' || h.role === 'assistant') && h.text)
     : [];
 
-  const systemInstruction = `You are the live AI Academic Assistant built into TeamIn.
+  const systemInstruction = `You are the live AI Academic Assistant built into ClassOS.
 You are having a direct, helpful, natural conversation with the user.
 CRITICAL RULES:
 1. NEVER give robotic, templated responses. Speak naturally and address the user's exact intent directly.
@@ -1235,7 +1235,7 @@ export async function queryAcademicAssistant(db, requester, rawQuery, history = 
     return {
       answer: 'Please enter a question about your classes, teams, assignments, marking instants, or scores.',
       intent: 'EMPTY',
-      poweredBy: 'TeamIn Academic Engine',
+      poweredBy: 'ClassOS Academic Engine',
     };
   }
 
@@ -1246,7 +1246,7 @@ export async function queryAcademicAssistant(db, requester, rawQuery, history = 
   if (deterministic.isHardRule) {
     return {
       ...deterministic,
-      poweredBy: 'TeamIn Privacy Guard',
+      poweredBy: 'ClassOS Privacy Guard',
     };
   }
 
@@ -1292,12 +1292,12 @@ export async function queryAcademicAssistant(db, requester, rawQuery, history = 
     return {
       ...deterministic,
       answer: `${baseMsg}\n\n> **AI Provider Error (${creds.provider.toUpperCase()}):** ${llmRes.error}`,
-      poweredBy: 'TeamIn Academic Engine (LLM Error Fallback)',
+      poweredBy: 'ClassOS Academic Engine (LLM Error Fallback)',
     };
   }
 
   return {
     ...deterministic,
-    poweredBy: 'TeamIn Offline Engine (No API Key)',
+    poweredBy: 'ClassOS Offline Engine (No API Key)',
   };
 }

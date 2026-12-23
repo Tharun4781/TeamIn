@@ -489,7 +489,7 @@ export const AnalyticsAuditView: React.FC<AnalyticsAuditViewProps> = ({
                 Multi-Evaluator / Jury Panel ({teachers.length} Faculty Accounts)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Co-teachers &amp; external judges switch to &ldquo;My Jury Score&rdquo; inside the Review Drawer or Matrix to submit independent marks; TeamIn averages them automatically.
+                Co-teachers &amp; external judges switch to &ldquo;My Jury Score&rdquo; inside the Review Drawer or Matrix to submit independent marks; ClassOS averages them automatically.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

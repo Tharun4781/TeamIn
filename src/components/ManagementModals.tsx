@@ -577,7 +577,7 @@ export const PdfExportModal: React.FC<{
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
-    doc.text('TEAMIN ACADEMIC EVALUATION MARKSHEET', 14, 18);
+    doc.text('CLASSOS ACADEMIC EVALUATION MARKSHEET', 14, 18);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text(`Generated: ${getReportGeneratedTimestamp()}`, 14, 24);
@@ -602,7 +602,7 @@ export const PdfExportModal: React.FC<{
         styles: { fontSize: 9 },
         headStyles: { fillColor: [15, 23, 42] },
       });
-      doc.save('TeamIn_All_Teams_Marksheet.pdf');
+      doc.save('ClassOS_All_Teams_Marksheet.pdf');
     } else {
       const assignment: Assignment | undefined =
         appState.assignments.find((a) => a.id === selectedAssignmentId) || appState.assignments[0];
@@ -668,7 +668,7 @@ export const PdfExportModal: React.FC<{
       }
 
       const safeTitle = assignment.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
-      doc.save(`TeamIn_${safeTitle}_Rubric_Report.pdf`);
+      doc.save(`ClassOS_${safeTitle}_Rubric_Report.pdf`);
     }
     onClose();
   };

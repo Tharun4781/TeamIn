@@ -39,8 +39,8 @@ export const AcademicAssistantPanel: React.FC<AcademicAssistantPanelProps> = ({
       id: 'welcome',
       role: 'assistant',
       text: isTeacher
-        ? 'TeamIn Academic AI Assistant ready. Ask any open-ended question about your classes, teams, assignments, marking instants, student completion statuses, or rubric feedback.'
-        : 'TeamIn Academic Assistant ready. Ask about your assigned deadlines, marking instants, or your personal evaluation summary.',
+        ? 'ClassOS Academic AI Assistant ready. Ask any open-ended question about your classes, teams, assignments, marking instants, student completion statuses, or rubric feedback.'
+        : 'ClassOS Academic Assistant ready. Ask about your assigned deadlines, marking instants, or your personal evaluation summary.',
     },
   ]);
 
@@ -155,7 +155,7 @@ export const AcademicAssistantPanel: React.FC<AcademicAssistantPanelProps> = ({
         {
           id: `err-${Date.now()}`,
           role: 'assistant',
-          text: 'Could not reach the TeamIn Academic Engine. Please verify the server connection.',
+          text: 'Could not reach the ClassOS Academic Engine. Please verify the server connection.',
         },
       ]);
     } finally {
@@ -242,7 +242,7 @@ export const AcademicAssistantPanel: React.FC<AcademicAssistantPanelProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">TeamIn Academic AI Assistant</h2>
+                <h2 className="text-sm font-semibold text-slate-900">ClassOS Academic AI Assistant</h2>
                 <span
                   className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
                     aiStatus.configured
@@ -301,7 +301,7 @@ export const AcademicAssistantPanel: React.FC<AcademicAssistantPanelProps> = ({
             </div>
             <p className="text-[11px] text-slate-600">
               Paste a free <strong>Google Gemini API Key</strong> (<code>AIza...</code> from aistudio.google.com) or{' '}
-              <strong>Groq API Key</strong> (<code>gsk_...</code>) for unconstrained natural conversation over all TeamIn data.
+              <strong>Groq API Key</strong> (<code>gsk_...</code>) for unconstrained natural conversation over all ClassOS data.
             </p>
             <div className="flex gap-2">
               <input
