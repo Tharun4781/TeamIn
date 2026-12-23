@@ -150,7 +150,7 @@ export const AnalyticsAuditView: React.FC<AnalyticsAuditViewProps> = ({
             <span>Analytics, Jury Panel &amp; Audit Log</span>
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Faculty-only performance bottlenecks, multi-evaluator consensus, and complete grading change history.
+            Performance bottlenecks, jury consensus, and grading history.
           </p>
         </div>
 

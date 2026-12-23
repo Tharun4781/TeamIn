@@ -475,7 +475,7 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
 
               {approvedSubs.length === 0 ? (
                 <div className="text-xs text-slate-500 italic py-2">
-                  No unanimously approved deliverables submitted by this team yet.
+                  No deliverables submitted by this team yet.
                 </div>
               ) : (
                 approvedSubs.map((sub) => {
@@ -514,7 +514,7 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
           <div className="pt-2 border-t border-slate-200/80 space-y-2">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
               <MessageSquarePlus className="w-3.5 h-3.5" />
-              <span>Official Faculty Evaluation Comments (Visible to Team Read-Only)</span>
+              <span>Faculty Remarks</span>
             </div>
 
             {teamComments.length > 0 && (
@@ -620,22 +620,22 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
             ) : autoSaveState === 'pending' ? (
               <>
                 <Clock className="w-3.5 h-3.5" />
-                <span>Pending auto-save ({dirtyStudentIds.length})</span>
+                <span>Pending ({dirtyStudentIds.length})</span>
               </>
             ) : autoSaveState === 'error' ? (
               <>
                 <AlertCircle className="w-3.5 h-3.5" />
-                <span>{saveErrorMsg || 'Auto-save failed'}</span>
+                <span>{saveErrorMsg || 'Save failed'}</span>
               </>
             ) : autoSaveState === 'saved' ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Auto-saved{lastSavedAt ? ` at ${lastSavedAt}` : ''}</span>
+                <span>Saved{lastSavedAt ? ` at ${lastSavedAt}` : ''}</span>
               </>
             ) : (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" />
-                <span>Auto-save active • Arrow keys navigate cells</span>
+                <span>Ready</span>
               </>
             )}
           </div>

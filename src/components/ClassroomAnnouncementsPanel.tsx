@@ -162,7 +162,7 @@ export const ClassroomAnnouncementsPanel: React.FC<ClassroomAnnouncementsPanelPr
             rows={3}
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="Share class updates, presentation schedules, guidelines, or references (read-only for students)..."
+            placeholder="Share class updates, schedules, or reference materials..."
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
 

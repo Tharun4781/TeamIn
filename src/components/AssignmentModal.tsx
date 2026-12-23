@@ -517,7 +517,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   onChange={(e) => setLockAfterDue(e.target.checked)}
                   className="rounded border-slate-300"
                 />
-                <span>Lock strictly after due deadline</span>
+                <span>Lock submissions after due date</span>
               </label>
             </div>
           )}

@@ -342,7 +342,7 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
               </span>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              Classroom Review — View post without downloading and grade right here (no tab switch).
+              Review deliverable and record rubric marks.
             </p>
           </div>
 
@@ -418,12 +418,12 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
               ) : autoSaveState === 'saved' ? (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Auto-saved{lastSavedAt ? ` ${lastSavedAt}` : ''}</span>
+                  <span>Saved{lastSavedAt ? ` ${lastSavedAt}` : ''}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Auto-save • Arrow keys</span>
+                  <span>Ready</span>
                 </>
               )}
             </div>
@@ -703,9 +703,6 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
                   Member Rubric Marks ({members.length})
                 </h3>
-                <span className="text-[11px] text-slate-400">
-                  Use Arrow Keys to jump cells
-                </span>
               </div>
 
               {members.length === 0 ? (
@@ -919,7 +916,7 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
             {/* Official Faculty Remarks inside Drawer */}
             <div className="pt-4 border-t border-slate-200 space-y-2.5">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                Official Faculty Remarks (Read-Only for Team)
+                Faculty Remarks
               </h3>
 
               {teamComments.length > 0 && (

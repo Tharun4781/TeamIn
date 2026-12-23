@@ -149,7 +149,7 @@ export const MediaPreview: React.FC<MediaPreviewProps> = ({ attachment, compact 
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-950 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 transition-colors"
-              title="View in new tab without downloading"
+              title="Open in new tab"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Open</span>

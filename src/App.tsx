@@ -352,7 +352,7 @@ export function App() {
     attachments: SubmissionAttachment[];
   }) => {
     await apiPost('/api/announcements', payload);
-    showToast('Announcement Posted', 'Visible read-only to all students in the class.');
+    showToast('Announcement Posted', 'Posted to the class stream.');
   };
 
   const handleTogglePinAnnouncement = async (ann: Announcement) => {
@@ -395,7 +395,7 @@ export function App() {
     selectedOption?: string;
   }) => {
     await apiPost('/api/questions/respond', payload);
-    showToast('Response Submitted', 'Your private answer was sent to faculty.');
+    showToast('Response Submitted', 'Your response has been sent to faculty.');
   };
 
   const handleReturnGrades = async (
@@ -685,7 +685,7 @@ export function App() {
                 type="text"
                 value={loginUsername}
                 onChange={(e) => setLoginUsername(e.target.value)}
-                placeholder="e.g., 715526106158 or admin"
+                placeholder="Enter roll number or username"
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
@@ -699,7 +699,7 @@ export function App() {
                 type="password"
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Enter password (DOB ddmmyyyy for students)"
+                placeholder="Enter password"
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
@@ -717,9 +717,9 @@ export function App() {
           <div className="px-7 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1">
               <Lock className="w-3 h-3" />
-              Session-scoped authentication
+              TeamIn Portal
             </span>
-            <span>Private Classroom Access</span>
+            <span>Academic Portal</span>
           </div>
         </div>
       </div>
@@ -1118,7 +1118,7 @@ export function App() {
                   Team Deliverable Posts ({approvedSubmissions.length})
                 </h1>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Unanimously accepted deliverables appear here inline like formal posts — slides, PDFs, images, and videos play directly without forcing downloads.
+                  Review approved team deliverables inline.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1489,7 +1489,7 @@ export function App() {
                   Student Roster & Faculty Administrators
                 </h1>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Visible exclusively to faculty admins. Manage student class/team assignments and co-admin credentials.
+                  Manage classes, teams, students, and faculty evaluators.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1649,7 +1649,7 @@ export function App() {
                   Institutional Overview — Teams & Classes
                 </h1>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Select a team to inspect its faculty-only profile, roster, deliverables, and member-summed assignment totals.
+                  Select a team to view its roster, deliverables, and assignment totals.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

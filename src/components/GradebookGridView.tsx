@@ -100,7 +100,7 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
             <span>Class Gradebook{activeClass ? ` — ${activeClass.name}` : ''}</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Cross-assignment spreadsheet across {classStudents.length} student(s). Click any score to open the team review drawer without switching tabs.
+            Overview across {classStudents.length} student(s). Click any score to review and grade.
           </p>
         </div>
 

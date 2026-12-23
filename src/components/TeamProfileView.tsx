@@ -115,10 +115,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h1 className="text-xl font-semibold text-slate-900">{team.name}</h1>
                 <span className="px-2.5 py-0.5 text-xs font-medium bg-slate-100 text-slate-800 border border-slate-200 rounded">
-                  Class: {cls?.name || 'Unassigned'}
-                </span>
-                <span className="px-2 py-0.5 text-[11px] font-mono bg-blue-50 text-blue-800 border border-blue-200 rounded">
-                  Faculty Only View
+                  {cls?.name || 'Unassigned'}
                 </span>
               </div>
               {team.description && (
@@ -292,7 +289,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
 
         {approvedSubmissions.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-lg p-6 text-center text-xs text-slate-500">
-            No unanimously approved deliverables submitted by this team yet.
+            No deliverables submitted by this team yet.
           </div>
         ) : (
           <div className="space-y-4">
@@ -324,7 +321,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
           Official Faculty Remarks (Admin-Only)
         </h2>
         <p className="text-xs text-slate-500">
-          Comments posted here are visible to team members as read-only evaluator remarks. Students cannot reply or chat.
+          Remarks posted here are visible to this team.
         </p>
 
         <div className="flex-1 space-y-2 max-h-72 overflow-y-auto">
