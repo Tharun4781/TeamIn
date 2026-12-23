@@ -267,11 +267,38 @@ export function App() {
     summary: string;
     attachments: SubmissionAttachment[];
   }) => {
-    await apiPost('/api/submissions', {
+    const res = await apiPost('/api/submissions', {
       ...payload,
       submittedBy: currentUser?.id,
     });
-    showToast('Deliverable Submitted', `${payload.title} recorded in your team submissions.`);
+    const isApproved = res?.submission?.approvalStatus === 'approved';
+    showToast(
+      isApproved ? 'Deliverable Submitted' : 'Draft Uploaded to Drive',
+      isApproved
+        ? `${payload.title} is approved and visible to faculty.`
+        : `${payload.title} uploaded to Google Drive. Faculty will see it once all teammates accept.`
+    );
+  };
+
+  const handleRespondSubmission = async (payload: {
+    submissionId: string;
+    decision: 'approve' | 'reject' | 'withdraw';
+    note?: string;
+  }) => {
+    const res = await apiPost('/api/submissions/respond', payload);
+    const status = res?.submission?.approvalStatus;
+    if (payload.decision === 'approve') {
+      showToast(
+        status === 'approved' ? 'All Teammates Accepted!' : 'Permission Granted',
+        status === 'approved'
+          ? 'Unanimous team approval complete — assignment is now submitted to faculty.'
+          : 'Your upload approval has been recorded. Waiting for remaining teammates.'
+      );
+    } else if (payload.decision === 'reject') {
+      showToast('Revision Requested', 'Your decline feedback has been shared with your team.', 'warning');
+    } else {
+      showToast('Permission Withdrawn', 'Your approval was withdrawn from this draft.', 'info');
+    }
   };
 
   const handleDeleteSubmission = async (subId: string) => {
@@ -588,6 +615,7 @@ export function App() {
             currentUser={currentUser}
             appState={appState}
             onCreateSubmission={handleCreateSubmission}
+            onRespondSubmission={handleRespondSubmission}
             onDeleteSubmission={handleDeleteSubmission}
           />
         ) : teacherView === 'evaluate' && activeEvaluateAssignment ? (

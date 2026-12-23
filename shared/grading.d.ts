@@ -41,6 +41,17 @@ export interface TeamCumulativeSummary<A = any, U = any, E = any> {
   perAssignment: Array<TeamAssignmentEvalResult<U, E> & { assignment: A }>;
 }
 
+export interface SubmissionApprovalState {
+  requiredCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  approvedIds: string[];
+  rejectedIds: string[];
+  pendingMemberIds: string[];
+  status: 'approved' | 'pending_approval' | 'rejected';
+  isFullyApproved: boolean;
+}
+
 export function round2(val: number): number;
 export function getAssignmentTotalWeightage(assignment: { instants?: Array<{ weightage: number }> }): number;
 export function getAssignmentTotalRawMax(assignment: { instants?: Array<{ maxMarks: number }> }): number;
@@ -57,3 +68,7 @@ export function computeTeamCumulativeSummary<U = any, E = any, A = any>(
   assignments: A[],
   evaluations: E[]
 ): TeamCumulativeSummary<A, U, E>;
+export function computeSubmissionApprovalState(
+  submission: any,
+  teamMembers: Array<{ id: string }>
+): SubmissionApprovalState;

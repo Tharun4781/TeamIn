@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadDbFromGDrive, saveDbToGDrive } from './gdrive.js';
-import { computeTeamAssignmentEvaluation } from '../shared/grading.js';
+import {
+  computeSubmissionApprovalState,
+  computeTeamAssignmentEvaluation,
+} from '../shared/grading.js';
 
 // Load local .env / import.env variables cleanly if not already present in process.env
 function loadLocalEnvFiles() {
@@ -360,8 +363,56 @@ export function normalizeDatabase(raw) {
 }
 
 /**
+ * Attaches live teammate permission summary to a submission and redacts
+ * draft content from faculty views until 100% of teammates approve.
+ */
+export function enrichSubmissionWithApproval(submission, allUsers, maskUnapprovedForFaculty = false) {
+  const teamMembers = submission.teamId
+    ? allUsers.filter((u) => u.role === 'student' && u.teamId === submission.teamId)
+    : [];
+  const approval = computeSubmissionApprovalState(submission, teamMembers);
+  const approvalSummary = {
+    requiredCount: approval.requiredCount,
+    approvedCount: approval.approvedCount,
+    rejectedCount: approval.rejectedCount,
+    pendingMemberIds: approval.pendingMemberIds,
+    isFullyApproved: approval.isFullyApproved,
+  };
+
+  if (maskUnapprovedForFaculty && !approval.isFullyApproved) {
+    return {
+      id: submission.id,
+      assignmentId: submission.assignmentId,
+      classId: submission.classId,
+      teamId: submission.teamId,
+      submittedBy: '',
+      title: 'Draft Pending Teammate Permission',
+      summary: '',
+      attachments: [],
+      contributorIds: [],
+      submittedAt: submission.submittedAt,
+      approvalRequired: true,
+      approvedBy: [],
+      rejectedBy: [],
+      approvedAt: null,
+      approvalStatus: approval.status,
+      approvalSummary,
+    };
+  }
+
+  return {
+    ...submission,
+    approvedBy: approval.approvedIds,
+    rejectedBy: approval.rejectedIds,
+    approvalStatus: approval.status,
+    approvalSummary,
+  };
+}
+
+/**
  * Enforces privacy & role isolation:
- * - Teachers/Admins receive complete database (passwords redacted for peers except admin management).
+ * - Teachers/Admins receive complete database (passwords redacted for peers except admin management,
+ *   and unapproved student submission drafts withheld until all teammates accept).
  * - Students receive ONLY their own account, their own team (and basic teammate labels),
  *   their own enrolled class, their class's assignments, their team/own submissions,
  *   their own personal evaluation scores, and admin comments targeted at them or their team.
@@ -377,7 +428,10 @@ export function sanitizeDbForUser(db, requesterId) {
   }
 
   if (requester.role === 'teacher') {
-    return db;
+    return {
+      ...db,
+      submissions: db.submissions.map((s) => enrichSubmissionWithApproval(s, db.users, true)),
+    };
   }
 
   // Strictly scoped student payload (no public profiles, no peer marks, no other teams)
@@ -413,11 +467,13 @@ export function sanitizeDbForUser(db, requesterId) {
   const visibleAssignments = db.assignments.filter((a) => a.classId === studentClassId);
   const visibleAssignmentIds = new Set(visibleAssignments.map((a) => a.id));
 
-  const visibleSubmissions = db.submissions.filter(
-    (s) =>
-      visibleAssignmentIds.has(s.assignmentId) &&
-      ((studentTeamId && s.teamId === studentTeamId) || s.submittedBy === requester.id)
-  );
+  const visibleSubmissions = db.submissions
+    .filter(
+      (s) =>
+        visibleAssignmentIds.has(s.assignmentId) &&
+        ((studentTeamId && s.teamId === studentTeamId) || s.submittedBy === requester.id)
+    )
+    .map((s) => enrichSubmissionWithApproval(s, db.users, false));
   const visibleSubIds = new Set(visibleSubmissions.map((s) => s.id));
 
   // Students only see their OWN individual evaluation scores + safe own-team assignment sum totals

@@ -166,3 +166,69 @@ export function computeTeamCumulativeSummary(team, members, assignments, evaluat
     perAssignment,
   };
 }
+
+/**
+ * Computes unanimous teammate permission consensus for a team submission.
+ * Returns whether all current active team members have accepted the upload,
+ * plus exact counts for pending/accepted/declined members.
+ */
+export function computeSubmissionApprovalState(submission, teamMembers) {
+  const safeMembers = Array.isArray(teamMembers) ? teamMembers : [];
+  const memberIds = safeMembers.map((m) => String(m.id));
+  const requiresConsensus = Boolean(
+    submission && (submission.approvalRequired === true || Array.isArray(submission.approvedBy))
+  );
+
+  // Legacy submissions created prior to teammate consensus remain visible/approved.
+  if (!requiresConsensus || !submission?.teamId || memberIds.length === 0) {
+    const approvedIds =
+      Array.isArray(submission?.approvedBy) && submission.approvedBy.length > 0
+        ? Array.from(new Set(submission.approvedBy.map(String)))
+        : submission?.submittedBy
+        ? [String(submission.submittedBy)]
+        : [];
+    const rejectedIds = Array.isArray(submission?.rejectedBy)
+      ? Array.from(new Set(submission.rejectedBy.map(String)))
+      : [];
+    const requiredCount = memberIds.length > 0 ? memberIds.length : approvedIds.length;
+    const isFullyApproved = !requiresConsensus || rejectedIds.length === 0;
+    return {
+      requiredCount,
+      approvedCount: approvedIds.length,
+      rejectedCount: rejectedIds.length,
+      approvedIds,
+      rejectedIds,
+      pendingMemberIds: [],
+      status: rejectedIds.length > 0 ? 'rejected' : isFullyApproved ? 'approved' : 'pending_approval',
+      isFullyApproved,
+    };
+  }
+
+  const memberSet = new Set(memberIds);
+  const approvedIds = Array.from(
+    new Set((submission.approvedBy || []).map(String).filter((id) => memberSet.has(id)))
+  );
+  const approvedSet = new Set(approvedIds);
+  const rejectedIds = Array.from(
+    new Set(
+      (submission.rejectedBy || [])
+        .map(String)
+        .filter((id) => memberSet.has(id) && !approvedSet.has(id))
+    )
+  );
+  const rejectedSet = new Set(rejectedIds);
+  const pendingMemberIds = memberIds.filter((id) => !approvedSet.has(id) && !rejectedSet.has(id));
+  const isFullyApproved =
+    rejectedIds.length === 0 && memberIds.every((id) => approvedSet.has(id));
+
+  return {
+    requiredCount: memberIds.length,
+    approvedCount: approvedIds.length,
+    rejectedCount: rejectedIds.length,
+    approvedIds,
+    rejectedIds,
+    pendingMemberIds,
+    status: rejectedIds.length > 0 ? 'rejected' : isFullyApproved ? 'approved' : 'pending_approval',
+    isFullyApproved,
+  };
+}

@@ -7,9 +7,16 @@ import {
   XCircle,
   Lock,
   Trash2,
+  ShieldCheck,
+  AlertTriangle,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react';
-import type { AppState, Assignment, SubmissionAttachment, User } from '../types';
-import { computeStudentAssignmentEvaluation } from '../../shared/grading.js';
+import type { AppState, Assignment, Submission, SubmissionAttachment, User } from '../types';
+import {
+  computeStudentAssignmentEvaluation,
+  computeSubmissionApprovalState,
+} from '../../shared/grading.js';
 import { detectMediaCategory, formatBytes, uploadFileToDrive } from '../utils/mediaUpload';
 import { MediaPreview } from './MediaPreview';
 
@@ -22,25 +29,258 @@ interface StudentDashboardViewProps {
     summary: string;
     attachments: SubmissionAttachment[];
   }) => Promise<void>;
+  onRespondSubmission: (payload: {
+    submissionId: string;
+    decision: 'approve' | 'reject' | 'withdraw';
+    note?: string;
+  }) => Promise<void>;
   onDeleteSubmission: (submissionId: string) => Promise<void>;
 }
 
-export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
+interface SubmissionConsensusCardProps {
+  sub: Submission;
+  currentUser: User;
+  teammates: User[];
+  onRespondSubmission: StudentDashboardViewProps['onRespondSubmission'];
+  onDeleteSubmission: StudentDashboardViewProps['onDeleteSubmission'];
+}
+
+const SubmissionConsensusCard: React.FC<SubmissionConsensusCardProps> = ({
+  sub,
   currentUser,
-  appState,
-  onCreateSubmission,
+  teammates,
+  onRespondSubmission,
   onDeleteSubmission,
 }) => {
-  const myClass = appState.classes.find((c) => c.id === currentUser.classId);
-  const myTeam = appState.teams.find((t) => t.id === currentUser.teamId);
-  const myTeammates = myTeam
-    ? appState.users.filter((u) => u.role === 'student' && u.teamId === myTeam.id)
-    : [];
+  const [responding, setResponding] = useState(false);
+  const [showRejectNote, setShowRejectNote] = useState(false);
+  const [rejectNote, setRejectNote] = useState('');
+  const [actionError, setActionError] = useState('');
 
-  const myAssignments = appState.assignments.filter((a) => a.classId === currentUser.classId);
+  const approval = computeSubmissionApprovalState(sub, teammates);
+  const uploader = teammates.find((m) => m.id === sub.submittedBy);
+  const hasAccepted = approval.approvedIds.includes(currentUser.id);
+  const hasDeclined = approval.rejectedIds.includes(currentUser.id);
+  const isParticipant =
+    currentUser.role === 'student' &&
+    (teammates.some((m) => m.id === currentUser.id) || sub.submittedBy === currentUser.id);
 
-  // Per-assignment submission draft states
-  const [activeUploadAsgnId, setActiveUploadAsgnId] = useState<string | null>(null);
+  const handleDecision = async (decision: 'approve' | 'reject' | 'withdraw') => {
+    setActionError('');
+    setResponding(true);
+    try {
+      await onRespondSubmission({
+        submissionId: sub.id,
+        decision,
+        note: decision === 'reject' ? rejectNote.trim() : undefined,
+      });
+      setShowRejectNote(false);
+      setRejectNote('');
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update permission.');
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  return (
+    <div
+      className={`border rounded-md p-4 space-y-3 ${
+        approval.isFullyApproved
+          ? 'border-emerald-200 bg-emerald-50/20'
+          : approval.rejectedCount > 0
+          ? 'border-rose-200 bg-rose-50/30'
+          : 'border-amber-200 bg-amber-50/30'
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm font-semibold text-slate-900">{sub.title}</span>
+            {approval.isFullyApproved ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                <ShieldCheck className="w-3 h-3" />
+                Approved &amp; Visible to Faculty ({approval.approvedCount}/{Math.max(1, approval.requiredCount)})
+              </span>
+            ) : approval.rejectedCount > 0 ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded bg-rose-50 text-rose-800 border border-rose-200">
+                <AlertTriangle className="w-3 h-3" />
+                Revision Requested ({approval.approvedCount}/{approval.requiredCount} Accepted)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded bg-amber-50 text-amber-800 border border-amber-200">
+                <Clock className="w-3 h-3" />
+                Pending All Teammates&apos; Permission ({approval.approvedCount}/{approval.requiredCount})
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            Uploaded to Drive by {uploader?.name || (sub.submittedBy === currentUser.id ? currentUser.name : 'Teammate')} on{' '}
+            {new Date(sub.submittedAt).toLocaleString()}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onDeleteSubmission(sub.id)}
+          className="text-slate-400 hover:text-rose-600 p-1"
+          title="Remove submission"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {sub.summary && <p className="text-xs text-slate-700">{sub.summary}</p>}
+
+      {sub.attachments.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {sub.attachments.map((att) => (
+            <MediaPreview key={att.id} attachment={att} />
+          ))}
+        </div>
+      )}
+
+      {/* Teammate Permission Consensus Status */}
+      {teammates.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-md p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              Teammate Upload Permission ({approval.approvedCount}/{approval.requiredCount} Accepted)
+            </span>
+            {!approval.isFullyApproved && (
+              <span className="text-[11px] text-slate-500">
+                Held on Drive — Faculty can see deliverable only after all {approval.requiredCount} teammates accept.
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {teammates.map((member) => {
+              const accepted = approval.approvedIds.includes(member.id);
+              const declined = approval.rejectedIds.includes(member.id);
+              const note = sub.rejectionNotes?.[member.id];
+              return (
+                <div
+                  key={member.id}
+                  className={`px-2.5 py-2 rounded border text-xs flex flex-col gap-0.5 ${
+                    accepted
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : declined
+                      ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-medium truncate">
+                      {member.name}
+                      {member.id === currentUser.id ? ' (You)' : ''}
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase shrink-0">
+                      {accepted ? 'Accepted' : declined ? 'Declined' : 'Pending'}
+                    </span>
+                  </div>
+                  {note && (
+                    <div className="text-[11px] text-rose-700 italic truncate" title={note}>
+                      Note: {note}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {actionError && (
+            <div className="p-2 text-xs bg-rose-50 border border-rose-200 text-rose-800 rounded">
+              {actionError}
+            </div>
+          )}
+
+          {!approval.isFullyApproved && isParticipant && (
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {!hasAccepted && (
+                  <button
+                    type="button"
+                    disabled={responding}
+                    onClick={() => handleDecision('approve')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                  >
+                    <ThumbsUp className="w-3.5 h-3.5" />
+                    <span>{responding ? 'Updating...' : 'Accept & Grant Permission'}</span>
+                  </button>
+                )}
+
+                {!hasDeclined && (
+                  <button
+                    type="button"
+                    disabled={responding}
+                    onClick={() => setShowRejectNote((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-300 hover:bg-rose-50 rounded-md disabled:opacity-50"
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" />
+                    <span>Decline / Request Changes</span>
+                  </button>
+                )}
+
+                {hasAccepted && (
+                  <button
+                    type="button"
+                    disabled={responding}
+                    onClick={() => handleDecision('withdraw')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50"
+                  >
+                    <span>Withdraw My Permission</span>
+                  </button>
+                )}
+              </div>
+
+              {showRejectNote && (
+                <div className="flex flex-wrap gap-2 items-center">
+                  <input
+                    type="text"
+                    value={rejectNote}
+                    onChange={(e) => setRejectNote(e.target.value)}
+                    placeholder="Optional reason for requesting changes..."
+                    className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={responding}
+                    onClick={() => handleDecision('reject')}
+                    className="px-3 py-1.5 text-xs font-medium text-white bg-rose-700 hover:bg-rose-800 rounded"
+                  >
+                    Confirm Decline
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface AssignmentDeliverableSectionProps {
+  assignment: Assignment;
+  currentUser: User;
+  teammates: User[];
+  submissions: Submission[];
+  onCreateSubmission: StudentDashboardViewProps['onCreateSubmission'];
+  onRespondSubmission: StudentDashboardViewProps['onRespondSubmission'];
+  onDeleteSubmission: StudentDashboardViewProps['onDeleteSubmission'];
+}
+
+const AssignmentDeliverableSection: React.FC<AssignmentDeliverableSectionProps> = ({
+  assignment,
+  currentUser,
+  teammates,
+  submissions,
+  onCreateSubmission,
+  onRespondSubmission,
+  onDeleteSubmission,
+}) => {
+  const [manualDrawerOpen, setManualDrawerOpen] = useState<boolean | null>(null);
   const [subTitle, setSubTitle] = useState('');
   const [subSummary, setSubSummary] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<SubmissionAttachment[]>([]);
@@ -53,6 +293,10 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
   const [uploadError, setUploadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  const allowUpload = assignment.allowMediaSubmission !== false;
+  // Auto-open the upload dropzone when no submission draft exists yet so upload options are immediately visible
+  const isDrawerOpen = allowUpload && (manualDrawerOpen ?? submissions.length === 0);
 
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -91,6 +335,10 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
           size: file.size,
         },
       ]);
+      if (!subTitle.trim()) {
+        const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        setSubTitle(cleanTitle || file.name);
+      }
       setUploadProgress(null);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
@@ -102,24 +350,213 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
     }
   };
 
-  const handleSubmitWork = async (asgn: Assignment) => {
-    if (!subTitle.trim()) return;
+  const handleSubmitWork = async () => {
+    const resolvedTitle = subTitle.trim() || stagedAttachments[0]?.name || '';
+    if (!resolvedTitle) return;
+    setUploadError('');
     setSubmitting(true);
     try {
       await onCreateSubmission({
-        assignmentId: asgn.id,
-        title: subTitle.trim(),
+        assignmentId: assignment.id,
+        title: resolvedTitle,
         summary: subSummary.trim(),
         attachments: stagedAttachments,
       });
       setSubTitle('');
       setSubSummary('');
       setStagedAttachments([]);
-      setActiveUploadAsgnId(null);
+      setManualDrawerOpen(false);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Submission failed.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  return (
+    <div className="border-t border-slate-200 pt-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+          <FileText className="w-3.5 h-3.5" />
+          <span>Team Deliverable Uploads ({submissions.length})</span>
+        </h4>
+
+        {allowUpload ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (uploadProgress) {
+                abortControllerRef.current?.abort();
+                setUploadProgress(null);
+              }
+              setManualDrawerOpen(!isDrawerOpen);
+              setUploadError('');
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>
+              {isDrawerOpen
+                ? 'Hide Upload Box'
+                : submissions.length > 0
+                ? 'Upload Another File'
+                : 'Upload Assignment File'}
+            </span>
+          </button>
+        ) : (
+          <span className="text-[11px] font-medium text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded">
+            File uploads disabled by faculty for this assignment
+          </span>
+        )}
+      </div>
+
+      {isDrawerOpen && (
+        <div className="bg-slate-50 border border-slate-200 rounded-md p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-800">
+              Upload Assignment File to Google Drive
+            </span>
+            {teammates.length > 1 && (
+              <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                Requires permission from all {teammates.length} teammates before faculty can view
+              </span>
+            )}
+          </div>
+
+          {uploadError && (
+            <div className="p-2.5 text-xs bg-rose-50 border border-rose-200 text-rose-800 rounded">
+              {uploadError}
+            </div>
+          )}
+
+          {uploadProgress ? (
+            <div className="bg-white border border-slate-200 rounded-md p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-800 truncate">
+                  Uploading to Google Drive: {uploadProgress.filename}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-slate-600 tabular-nums">
+                    {uploadProgress.percent}% ({formatBytes(uploadProgress.loaded)} /{' '}
+                    {formatBytes(uploadProgress.total)})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => abortControllerRef.current?.abort()}
+                    className="text-rose-600 hover:text-rose-800"
+                  >
+                    <XCircle className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-blue-900 transition-all duration-150"
+                  style={{ width: `${uploadProgress.percent}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <label className="flex flex-col sm:flex-row items-center justify-center gap-2 border-2 border-dashed border-slate-300 bg-white hover:bg-slate-50 rounded-md py-4 px-4 cursor-pointer text-xs text-slate-700 text-center">
+              <Upload className="w-4 h-4 text-slate-600 shrink-0" />
+              <span className="font-medium">
+                Choose File to Upload (Video, PDF, PPT, Document, Image, Audio, ZIP)
+              </span>
+              <input
+                type="file"
+                onChange={handleFilePick}
+                className="hidden"
+                accept="video/*,image/*,audio/*,.pdf,.ppt,.pptx,.doc,.docx,.zip"
+              />
+            </label>
+          )}
+
+          {stagedAttachments.length > 0 && (
+            <div className="space-y-1.5">
+              {stagedAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between text-xs bg-white border border-emerald-200 px-3 py-2 rounded"
+                >
+                  <span className="truncate font-medium text-emerald-900">
+                    Uploaded to Drive: {att.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStagedAttachments((p) => p.filter((x) => x.id !== att.id))}
+                    className="text-slate-400 hover:text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <input
+            type="text"
+            value={subTitle}
+            onChange={(e) => setSubTitle(e.target.value)}
+            placeholder="Submission Title (auto-filled when you pick a file, or enter manually)"
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+          />
+          <textarea
+            rows={2}
+            value={subSummary}
+            onChange={(e) => setSubSummary(e.target.value)}
+            placeholder="Brief notes for teammates & faculty (optional)..."
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+          />
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={
+                submitting ||
+                Boolean(uploadProgress) ||
+                (!subTitle.trim() && stagedAttachments.length === 0)
+              }
+              onClick={handleSubmitWork}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md disabled:opacity-50"
+            >
+              {submitting
+                ? 'Saving Draft...'
+                : teammates.length > 1
+                ? 'Save Draft & Request Teammates\' Permission'
+                : 'Confirm & Submit Deliverable'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {submissions.map((sub) => (
+        <SubmissionConsensusCard
+          key={sub.id}
+          sub={sub}
+          currentUser={currentUser}
+          teammates={teammates}
+          onRespondSubmission={onRespondSubmission}
+          onDeleteSubmission={onDeleteSubmission}
+        />
+      ))}
+    </div>
+  );
+};
+
+export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
+  currentUser,
+  appState,
+  onCreateSubmission,
+  onRespondSubmission,
+  onDeleteSubmission,
+}) => {
+  const myClass = appState.classes.find((c) => c.id === currentUser.classId);
+  const myTeam = appState.teams.find((t) => t.id === currentUser.teamId);
+  const myTeammates = myTeam
+    ? appState.users.filter((u) => u.role === 'student' && u.teamId === myTeam.id)
+    : [];
+
+  const myAssignments = appState.assignments.filter((a) => a.classId === currentUser.classId);
 
   return (
     <div className="space-y-6">
@@ -187,7 +624,6 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
             const officialRemarks = appState.adminComments.filter(
               (c) => c.assignmentId === asgn.id
             );
-            const isDrawerOpen = activeUploadAsgnId === asgn.id;
 
             return (
               <div key={asgn.id} className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
@@ -236,7 +672,7 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
                 <div className="p-5 space-y-4">
                   <div>
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                      Marking Instants & Evaluation Status
+                      Marking Instants &amp; Evaluation Status
                     </h4>
                     <div className="border border-slate-200 rounded-md overflow-hidden">
                       <table className="w-full text-left border-collapse">
@@ -304,162 +740,16 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
                     </div>
                   )}
 
-                  {/* Team Deliverables & Upload Section */}
-                  <div className="border-t border-slate-200 pt-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>Submissions ({mySubs.length})</span>
-                      </h4>
-                      {asgn.allowMediaSubmission && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (uploadProgress) {
-                              abortControllerRef.current?.abort();
-                              setUploadProgress(null);
-                            }
-                            setActiveUploadAsgnId(isDrawerOpen ? null : asgn.id);
-                            setStagedAttachments([]);
-                            setSubTitle('');
-                            setSubSummary('');
-                            setUploadError('');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{isDrawerOpen ? 'Cancel Upload' : 'Submit Deliverable'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {isDrawerOpen && (
-                      <div className="bg-slate-50 border border-slate-200 rounded-md p-4 space-y-3">
-                        <input
-                          type="text"
-                          value={subTitle}
-                          onChange={(e) => setSubTitle(e.target.value)}
-                          placeholder="Submission Title (e.g., Team Presentation Video & Final Report)"
-                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
-                        />
-                        <textarea
-                          rows={2}
-                          value={subSummary}
-                          onChange={(e) => setSubSummary(e.target.value)}
-                          placeholder="Brief technical summary of your work..."
-                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
-                        />
-
-                        {uploadError && (
-                          <div className="p-2.5 text-xs bg-rose-50 border border-rose-200 text-rose-800 rounded">
-                            {uploadError}
-                          </div>
-                        )}
-
-                        {uploadProgress ? (
-                          <div className="bg-white border border-slate-200 rounded-md p-3 space-y-2">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-medium text-slate-800 truncate">
-                                Uploading: {uploadProgress.filename}
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-slate-600 tabular-nums">
-                                  {uploadProgress.percent}% ({formatBytes(uploadProgress.loaded)} /{' '}
-                                  {formatBytes(uploadProgress.total)})
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => abortControllerRef.current?.abort()}
-                                  className="text-rose-600 hover:text-rose-800"
-                                >
-                                  <XCircle className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className="h-full bg-blue-900 transition-all duration-150"
-                                style={{ width: `${uploadProgress.percent}%` }}
-                              />
-                            </div>
-                          </div>
-                        ) : (
-                          <label className="flex items-center justify-center gap-2 border border-dashed border-slate-300 bg-white hover:bg-slate-50 rounded-md py-4 px-4 cursor-pointer text-xs text-slate-700">
-                            <Upload className="w-4 h-4 text-slate-500" />
-                            <span>Select Video, PDF, Presentation, Image, or Audio (Up to 5TB Cloud Storage)</span>
-                            <input
-                              type="file"
-                              onChange={handleFilePick}
-                              className="hidden"
-                              accept="video/*,image/*,audio/*,.pdf,.ppt,.pptx,.doc,.docx,.zip"
-                            />
-                          </label>
-                        )}
-
-                        {stagedAttachments.length > 0 && (
-                          <div className="space-y-1.5">
-                            {stagedAttachments.map((att) => (
-                              <div
-                                key={att.id}
-                                className="flex items-center justify-between text-xs bg-white border border-slate-200 px-3 py-2 rounded"
-                              >
-                                <span className="truncate font-medium text-slate-800">{att.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setStagedAttachments((p) => p.filter((x) => x.id !== att.id))
-                                  }
-                                  className="text-slate-400 hover:text-rose-600"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            disabled={submitting || !subTitle.trim() || Boolean(uploadProgress)}
-                            onClick={() => handleSubmitWork(asgn)}
-                            className="px-4 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md disabled:opacity-50"
-                          >
-                            {submitting ? 'Submitting...' : 'Confirm & Submit'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {mySubs.map((sub) => (
-                      <div key={sub.id} className="border border-slate-200 rounded-md p-3.5 space-y-2.5 bg-slate-50/40">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="text-sm font-medium text-slate-900">{sub.title}</div>
-                            <div className="text-[11px] text-slate-500">
-                              Uploaded {new Date(sub.submittedAt).toLocaleString()}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteSubmission(sub.id)}
-                            className="text-slate-400 hover:text-rose-600 p-1"
-                            title="Delete submission"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        {sub.summary && <p className="text-xs text-slate-600">{sub.summary}</p>}
-                        {sub.attachments.length > 0 && (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {sub.attachments.map((att) => (
-                              <MediaPreview key={att.id} attachment={att} />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                  {/* Team Deliverables, Upload Dropzone & Teammate Permission Consensus */}
+                  <AssignmentDeliverableSection
+                    assignment={asgn}
+                    currentUser={currentUser}
+                    teammates={myTeammates}
+                    submissions={mySubs}
+                    onCreateSubmission={onCreateSubmission}
+                    onRespondSubmission={onRespondSubmission}
+                    onDeleteSubmission={onDeleteSubmission}
+                  />
                 </div>
               </div>
             );

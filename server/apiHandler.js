@@ -1,5 +1,6 @@
 import {
   DEFAULT_CLASS_ID,
+  enrichSubmissionWithApproval,
   ensureDbReady,
   getDb,
   sanitizeDbForUser,
@@ -10,7 +11,10 @@ import {
   queryAcademicAssistant,
   saveAiConfig,
 } from './aiAssistant.js';
-import { getAssignmentTotalWeightage } from '../shared/grading.js';
+import {
+  computeSubmissionApprovalState,
+  getAssignmentTotalWeightage,
+} from '../shared/grading.js';
 import {
   fetchGDriveMediaStream,
   finalizeDirectUpload,
@@ -556,28 +560,123 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 403, { error: 'You cannot submit to an assignment outside your enrolled class.' });
       return true;
     }
-    if (!body.title) {
-      sendJson(res, 400, { error: 'Submission title is required.' });
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+    const derivedTitle = String(body.title || '').trim() || rawAttachments[0]?.name || '';
+    if (!derivedTitle) {
+      sendJson(res, 400, { error: 'Submission title or at least one attached file is required.' });
       return true;
     }
+
+    const teamId = requester.role === 'student' ? requester.teamId || body.teamId || null : body.teamId || null;
+    const isTeamStudentSubmission = requester.role === 'student' && Boolean(teamId);
+    const teamMembers = teamId
+      ? db.users.filter((u) => u.role === 'student' && u.teamId === teamId)
+      : [];
+    const submittedAt = new Date().toISOString();
 
     const submission = {
       id: body.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       assignmentId: assignment.id,
       classId: assignment.classId,
-      teamId: body.teamId || requester.teamId || null,
+      teamId,
       submittedBy: requester.id,
-      title: String(body.title).trim(),
+      title: derivedTitle,
       summary: String(body.summary || '').trim(),
-      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      attachments: rawAttachments,
       contributorIds: Array.isArray(body.contributorIds) ? body.contributorIds.map(String) : [requester.id],
-      submittedAt: new Date().toISOString(),
+      submittedAt,
+      approvalRequired: isTeamStudentSubmission,
+      approvedBy: [requester.id],
+      rejectedBy: [],
+      rejectionNotes: {},
+      approvedAt: null,
     };
+
+    const approval = computeSubmissionApprovalState(submission, teamMembers);
+    if (approval.isFullyApproved) {
+      submission.approvedAt = submittedAt;
+    }
 
     db.submissions = [submission, ...db.submissions.filter((s) => s.id !== submission.id)];
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'submissions' });
-    sendJson(res, 201, { success: true, submission });
+    sendJson(res, 201, {
+      success: true,
+      submission: enrichSubmissionWithApproval(submission, db.users, false),
+    });
+    return true;
+  }
+
+  // Team member permission response (Approve / Decline / Withdraw consent for team submission)
+  if (pathname === '/api/submissions/respond' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester) {
+      sendJson(res, 401, { error: 'Authentication required.' });
+      return true;
+    }
+    const sub = db.submissions.find((s) => s.id === String(body.submissionId));
+    if (!sub) {
+      sendJson(res, 404, { error: 'Submission draft not found.' });
+      return true;
+    }
+    const isTeamMember =
+      requester.role === 'student' &&
+      ((sub.teamId && requester.teamId === sub.teamId) || (!sub.teamId && sub.submittedBy === requester.id));
+    if (!isTeamMember) {
+      sendJson(res, 403, { error: 'Only teammates in this assigned team can grant upload permission.' });
+      return true;
+    }
+
+    const teamMembers = sub.teamId
+      ? db.users.filter((u) => u.role === 'student' && u.teamId === sub.teamId)
+      : [];
+    const currentApproval = computeSubmissionApprovalState(sub, teamMembers);
+    if (currentApproval.isFullyApproved) {
+      sendJson(res, 400, { error: 'This submission has already been approved by all teammates and finalized.' });
+      return true;
+    }
+
+    const decision = String(body.decision || '').toLowerCase();
+    if (!['approve', 'reject', 'withdraw'].includes(decision)) {
+      sendJson(res, 400, { error: 'Invalid permission decision.' });
+      return true;
+    }
+
+    const approvedSet = new Set((sub.approvedBy || []).map(String));
+    const rejectedSet = new Set((sub.rejectedBy || []).map(String));
+    const rejectionNotes = { ...(sub.rejectionNotes || {}) };
+
+    if (decision === 'approve') {
+      approvedSet.add(requester.id);
+      rejectedSet.delete(requester.id);
+      delete rejectionNotes[requester.id];
+    } else if (decision === 'reject') {
+      approvedSet.delete(requester.id);
+      rejectedSet.add(requester.id);
+      const note = String(body.note || '').trim();
+      if (note) rejectionNotes[requester.id] = note;
+    } else {
+      approvedSet.delete(requester.id);
+      rejectedSet.delete(requester.id);
+      delete rejectionNotes[requester.id];
+    }
+
+    sub.approvalRequired = true;
+    sub.approvedBy = Array.from(approvedSet);
+    sub.rejectedBy = Array.from(rejectedSet);
+    sub.rejectionNotes = rejectionNotes;
+
+    const nextApproval = computeSubmissionApprovalState(sub, teamMembers);
+    sub.approvedAt = nextApproval.isFullyApproved ? new Date().toISOString() : null;
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'submissions' });
+    sendJson(res, 200, {
+      success: true,
+      submission: enrichSubmissionWithApproval(sub, db.users, false),
+    });
     return true;
   }
 

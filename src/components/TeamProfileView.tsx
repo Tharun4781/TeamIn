@@ -65,6 +65,12 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   const members = appState.users.filter((u) => u.role === 'student' && u.teamId === team.id);
   const cumulative = computeTeamCumulativeSummary(team, members, classAssignments, appState.evaluations);
   const teamSubmissions = appState.submissions.filter((s) => s.teamId === team.id);
+  const approvedSubmissions = teamSubmissions.filter(
+    (s) => s.approvalStatus !== 'pending_approval' && s.approvalStatus !== 'rejected'
+  );
+  const pendingSubmissions = teamSubmissions.filter(
+    (s) => s.approvalStatus === 'pending_approval' || s.approvalStatus === 'rejected'
+  );
   const teamComments = appState.adminComments.filter(
     (c) => c.targetType === 'team' && c.targetId === team.id
   );
@@ -241,15 +247,44 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
       {/* Submissions & Admin Comments Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-slate-700" />
-            <span>Submitted Deliverables ({teamSubmissions.length})</span>
-          </h2>
-          {teamSubmissions.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">No deliverables submitted by this team yet.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-slate-700" />
+              <span>Submitted Deliverables ({approvedSubmissions.length})</span>
+            </h2>
+            {pendingSubmissions.length > 0 && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                {pendingSubmissions.length} Pending Teammate Permission
+              </span>
+            )}
+          </div>
+
+          {pendingSubmissions.map((sub) => {
+            const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
+            const sum = sub.approvalSummary;
+            return (
+              <div
+                key={sub.id}
+                className="border border-amber-200 bg-amber-50/60 rounded-md px-3.5 py-2.5 text-xs text-amber-900"
+              >
+                <div className="flex items-center justify-between gap-2 font-medium">
+                  <span>{asgn?.title || 'Assignment'} — Teammate Consensus in Progress</span>
+                  <span className="font-mono">
+                    {sum ? `${sum.approvedCount}/${sum.requiredCount} Accepted` : 'Pending'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Deliverable is uploaded to Google Drive and remains hidden from faculty until all teammates accept it.
+                </p>
+              </div>
+            );
+          })}
+
+          {approvedSubmissions.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4">No unanimously approved deliverables submitted by this team yet.</p>
           ) : (
             <div className="space-y-4">
-              {teamSubmissions.map((sub) => {
+              {approvedSubmissions.map((sub) => {
                 const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
                 return (
                   <div key={sub.id} className="border border-slate-200 rounded-md p-3.5 space-y-2">

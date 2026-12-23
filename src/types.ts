@@ -59,6 +59,14 @@ export interface SubmissionAttachment {
   size?: number;
 }
 
+export interface SubmissionApprovalSummary {
+  requiredCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  pendingMemberIds: string[];
+  isFullyApproved: boolean;
+}
+
 export interface Submission {
   id: string;
   assignmentId: string;
@@ -70,6 +78,13 @@ export interface Submission {
   attachments: SubmissionAttachment[];
   contributorIds: string[];
   submittedAt: string;
+  approvalRequired?: boolean;
+  approvedBy?: string[];
+  rejectedBy?: string[];
+  rejectionNotes?: Record<string, string>;
+  approvedAt?: string | null;
+  approvalStatus?: 'approved' | 'pending_approval' | 'rejected';
+  approvalSummary?: SubmissionApprovalSummary;
 }
 
 export interface InstantScoreEntry {

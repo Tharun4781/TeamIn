@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeStudentAssignmentEvaluation,
+  computeSubmissionApprovalState,
   computeTeamAssignmentEvaluation,
   computeTeamCumulativeSummary,
   round2,
@@ -296,7 +297,11 @@ function buildFullAppContextForAi(db, requester) {
         .join('; ');
       lines.push(`* ${a.title} (Due: ${a.dueDate || 'None'}): Weighted Total=${res.weightedTotal}/100 | Breakdown: ${bdStr}`);
       if (teamSum) lines.push(`  Team Combined Total: ${teamSum.teamTotal}/${teamSum.maxPossibleTeamScore}`);
-      lines.push(`  Submissions uploaded: ${mySubs.length} (${mySubs.map((s) => s.title).join(', ') || 'None'})`);
+      const subSummaries = mySubs.map((s) => {
+        const st = computeSubmissionApprovalState(s, teammates);
+        return `${s.title} [${st.isFullyApproved ? `Approved ${st.approvedCount}/${st.requiredCount}` : `Pending Team Consent ${st.approvedCount}/${st.requiredCount}`}]`;
+      });
+      lines.push(`  Submissions uploaded: ${mySubs.length} (${subSummaries.join(', ') || 'None'})`);
       if (remarks.length > 0) {
         lines.push(`  Faculty Remarks: ${remarks.map((r) => `${r.authorName}: "${r.content}"`).join(' | ')}`);
       }
@@ -347,8 +352,12 @@ function buildFullAppContextForAi(db, requester) {
       const members = allStudents.filter((s) => s.teamId === t.id);
       const tEval = computeTeamAssignmentEvaluation(t, members, a, db.evaluations);
       const tSubs = db.submissions.filter((s) => s.assignmentId === a.id && s.teamId === t.id);
+      const approvedCount = tSubs.filter(
+        (s) => computeSubmissionApprovalState(s, members).isFullyApproved
+      ).length;
+      const pendingCount = tSubs.length - approvedCount;
       lines.push(
-        `  Team ${t.name} (Total: ${tEval.teamTotal}/${tEval.maxPossibleTeamScore}, Avg: ${tEval.averageMemberScore}/100, Submissions: ${tSubs.length}):`
+        `  Team ${t.name} (Total: ${tEval.teamTotal}/${tEval.maxPossibleTeamScore}, Avg: ${tEval.averageMemberScore}/100, Official Approved Submissions: ${approvedCount}${pendingCount > 0 ? `, Pending Teammate Consensus: ${pendingCount}` : ''}):`
       );
       for (const mb of tEval.memberBreakdown) {
         const instFlags = mb.breakdown
@@ -848,7 +857,9 @@ function runDeterministicAnalyzer(db, requester, query, history) {
       const members = allStudents.filter((s) => s.teamId === team.id);
       const cls = classMap.get(team.classId);
       const cum = computeTeamCumulativeSummary(team, members, db.assignments, db.evaluations);
-      const subs = db.submissions.filter((s) => s.teamId === team.id).length;
+      const subs = db.submissions.filter(
+        (s) => s.teamId === team.id && computeSubmissionApprovalState(s, members).isFullyApproved
+      ).length;
       const avg = members.length > 0 ? round2(cum.teamTotal / (members.length * Math.max(1, cum.assignmentsCount))) : 0;
       return {
         teamName: team.name,
@@ -957,31 +968,51 @@ function runDeterministicAnalyzer(db, requester, query, history) {
     }
   }
 
-  // 5. SUBMISSIONS
+  // 5. SUBMISSIONS (Only unanimous teammate-approved submissions count as submitted to faculty)
   if (isSubmissionQuery && matchedAssignment) {
     const cls = classMap.get(matchedAssignment.classId);
     const classTeams = db.teams.filter((t) => t.classId === matchedAssignment.classId);
     const asgnSubs = db.submissions.filter((s) => s.assignmentId === matchedAssignment.id);
     const rows = classTeams.map((team) => {
+      const members = allStudents.filter((s) => s.teamId === team.id);
       const teamSubs = asgnSubs.filter((s) => s.teamId === team.id);
-      const countFiles = teamSubs.reduce((acc, s) => acc + (s.attachments?.length || 0), 0);
+      const approvedSubs = teamSubs.filter(
+        (s) => computeSubmissionApprovalState(s, members).isFullyApproved
+      );
+      const pendingSubs = teamSubs.filter(
+        (s) => !computeSubmissionApprovalState(s, members).isFullyApproved
+      );
+      const countFiles = approvedSubs.reduce((acc, s) => acc + (s.attachments?.length || 0), 0);
+      const pendingSummary = pendingSubs.map((s) => {
+        const st = computeSubmissionApprovalState(s, members);
+        return `${st.approvedCount}/${st.requiredCount}`;
+      });
       return {
         teamName: team.name,
         className: cls?.name || 'Class',
-        score: `${teamSubs.length} Submission(s)`,
-        details: `${countFiles} File(s)`,
-        status: teamSubs.length > 0 ? 'Submitted' : 'No Submission Yet',
+        score: `${approvedSubs.length} Approved`,
+        details:
+          pendingSubs.length > 0
+            ? `${countFiles} File(s) • Pending team consent (${pendingSummary.join(', ')})`
+            : `${countFiles} File(s)`,
+        status:
+          approvedSubs.length > 0
+            ? 'Submitted'
+            : pendingSubs.length > 0
+            ? `Pending Consensus (${pendingSummary[0]})`
+            : 'No Submission Yet',
       };
     });
-    const missingCount = rows.filter((r) => r.status === 'No Submission Yet').length;
+    const submittedCount = rows.filter((r) => r.status === 'Submitted').length;
+    const missingCount = classTeams.length - submittedCount;
     return {
-      answer: `**${classTeams.length - missingCount} of ${classTeams.length}** teams in **${cls?.name || 'Class'}** have submitted deliverables for **${matchedAssignment.title}** (${missingCount} remaining).`,
+      answer: `**${submittedCount} of ${classTeams.length}** teams in **${cls?.name || 'Class'}** have submitted faculty-visible deliverables for **${matchedAssignment.title}** (${missingCount} awaiting unanimous submission).`,
       intent: 'SUBMISSION_STATUS',
       columns: [
         { key: 'teamName', label: 'Team Name' },
         { key: 'className', label: 'Class Name' },
         { key: 'score', label: 'Submissions' },
-        { key: 'details', label: 'Files' },
+        { key: 'details', label: 'Files & Consent' },
         { key: 'status', label: 'Status' },
       ],
       rows,

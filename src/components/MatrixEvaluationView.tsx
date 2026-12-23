@@ -222,10 +222,16 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     const teamSubs: Submission[] = appState.submissions.filter(
       (s) => s.assignmentId === assignment.id && s.teamId === team.id
     );
+    const approvedSubs = teamSubs.filter(
+      (s) => s.approvalStatus !== 'pending_approval' && s.approvalStatus !== 'rejected'
+    );
+    const pendingSubs = teamSubs.filter(
+      (s) => s.approvalStatus === 'pending_approval' || s.approvalStatus === 'rejected'
+    );
     const teamComments: AdminComment[] = appState.adminComments.filter(
       (c) => c.assignmentId === assignment.id && c.targetType === 'team' && c.targetId === team.id
     );
-    const isSubOpen = expandedSubs[team.id] ?? teamSubs.length > 0;
+    const isSubOpen = expandedSubs[team.id] ?? (approvedSubs.length > 0 || pendingSubs.length > 0);
 
     return (
       <div key={team.id} className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
@@ -245,7 +251,8 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {members.length} Member(s) • {teamSubs.length} Deliverable Submission(s)
+              {members.length} Member(s) • {approvedSubs.length} Approved Deliverable(s)
+              {pendingSubs.length > 0 ? ` • ${pendingSubs.length} Pending Teammate Consent` : ''}
             </p>
           </div>
 
@@ -303,18 +310,43 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
             >
               {isSubOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               <FileText className="w-3.5 h-3.5" />
-              <span>Submitted Deliverables ({teamSubs.length})</span>
+              <span>Submitted Deliverables ({approvedSubs.length})</span>
+              {pendingSubs.length > 0 && (
+                <span className="ml-1.5 px-2 py-0.5 text-[10px] font-medium bg-amber-50 border border-amber-200 text-amber-800 rounded">
+                  {pendingSubs.length} Draft Pending Teammate Approval
+                </span>
+              )}
             </button>
           </div>
 
           {isSubOpen && (
             <div className="space-y-3">
-              {teamSubs.length === 0 ? (
+              {pendingSubs.map((sub) => {
+                const sum = sub.approvalSummary;
+                return (
+                  <div
+                    key={sub.id}
+                    className="bg-amber-50/70 border border-amber-200 rounded-md px-3.5 py-2.5 text-xs text-amber-900"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>Pending All Teammates&apos; Acceptance</span>
+                      <span className="font-mono">
+                        {sum ? `${sum.approvedCount}/${sum.requiredCount} Approved` : 'Pending'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      Uploaded to Google Drive; files unlock for faculty view automatically once every teammate accepts.
+                    </p>
+                  </div>
+                );
+              })}
+
+              {approvedSubs.length === 0 ? (
                 <div className="text-xs text-slate-500 italic py-2">
-                  No media or files submitted by this team yet.
+                  No unanimously approved deliverables submitted by this team yet.
                 </div>
               ) : (
-                teamSubs.map((sub) => {
+                approvedSubs.map((sub) => {
                   const submitter = appState.users.find((u) => u.id === sub.submittedBy);
                   return (
                     <div key={sub.id} className="bg-white border border-slate-200 rounded-md p-3.5 space-y-2.5">
@@ -326,6 +358,10 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
                             {new Date(sub.submittedAt).toLocaleString()}
                           </div>
                         </div>
+                        <span className="px-2 py-0.5 text-[10px] font-medium bg-emerald-50 border border-emerald-200 text-emerald-800 rounded">
+                          All Teammates Approved ({sub.approvalSummary?.approvedCount ?? 1}/
+                          {sub.approvalSummary?.requiredCount ?? 1})
+                        </span>
                       </div>
                       {sub.summary && <p className="text-xs text-slate-700">{sub.summary}</p>}
                       {sub.attachments.length > 0 && (
