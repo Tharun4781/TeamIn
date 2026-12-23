@@ -3,6 +3,7 @@ import {
   enrichSubmissionWithApproval,
   ensureDbReady,
   getDb,
+  pushNotification,
   sanitizeDbForUser,
   saveDb,
 } from './coreDb.js';
@@ -12,8 +13,11 @@ import {
   saveAiConfig,
 } from './aiAssistant.js';
 import {
+  computeAssignmentDueDateTime,
   computeSubmissionApprovalState,
+  generateJoinCode,
   getAssignmentTotalWeightage,
+  isSubmissionLocked,
 } from '../shared/grading.js';
 import {
   fetchGDriveMediaStream,
@@ -180,11 +184,18 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 400, { error: 'Class name is required.' });
       return true;
     }
+    const usedCodes = new Set(db.classes.map((c) => (c.joinCode || '').toUpperCase()));
+    let joinCode = String(body.joinCode || '').trim().toUpperCase();
+    while (!joinCode || usedCodes.has(joinCode)) {
+      joinCode = generateJoinCode();
+    }
     const newClass = {
       id: body.id || `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: String(body.name).trim(),
       code: String(body.code || body.name).trim(),
       semester: String(body.semester || 'Academic Year 2026').trim(),
+      joinCode,
+      archived: false,
       createdAt: new Date().toISOString(),
     };
     db.classes = [...db.classes, newClass];
@@ -210,9 +221,219 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     if (body.name) target.name = String(body.name).trim();
     if (body.code !== undefined) target.code = String(body.code).trim();
     if (body.semester !== undefined) target.semester = String(body.semester).trim();
+    if (body.archived !== undefined) target.archived = Boolean(body.archived);
+    if (body.regenerateJoinCode) {
+      const usedCodes = new Set(
+        db.classes.filter((c) => c.id !== target.id).map((c) => (c.joinCode || '').toUpperCase())
+      );
+      let nextCode = generateJoinCode();
+      while (usedCodes.has(nextCode)) nextCode = generateJoinCode();
+      target.joinCode = nextCode;
+    }
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'classes' });
     sendJson(res, 200, { success: true, classroom: target });
+    return true;
+  }
+
+  if (pathname === '/api/classes/duplicate' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can duplicate classes.' });
+      return true;
+    }
+    const source = db.classes.find((c) => c.id === String(body.classId));
+    if (!source) {
+      sendJson(res, 404, { error: 'Source class not found.' });
+      return true;
+    }
+    const usedCodes = new Set(db.classes.map((c) => (c.joinCode || '').toUpperCase()));
+    let nextCode = generateJoinCode();
+    while (usedCodes.has(nextCode)) nextCode = generateJoinCode();
+    const copyClass = {
+      id: `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: String(body.name || `${source.name} (Copy)`).trim(),
+      code: `${source.code}-COPY`,
+      semester: source.semester,
+      joinCode: nextCode,
+      archived: false,
+      createdAt: new Date().toISOString(),
+    };
+    db.classes = [...db.classes, copyClass];
+    if (body.copyClasswork !== false) {
+      const sourceItems = db.assignments.filter((a) => a.classId === source.id);
+      const copied = sourceItems.map((a, idx) => ({
+        ...a,
+        id: `asgn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        classId: copyClass.id,
+        status: 'draft',
+        scheduledFor: '',
+        createdBy: requester.id,
+        createdAt: new Date().toISOString(),
+      }));
+      db.assignments = [...copied, ...db.assignments];
+    }
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'classes' });
+    sendJson(res, 201, { success: true, classroom: copyClass });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/classes/') && method === 'DELETE') {
+    const classId = pathname.replace('/api/classes/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can delete classes.' });
+      return true;
+    }
+    if (db.classes.length <= 1) {
+      sendJson(res, 400, { error: 'Cannot delete the only remaining class.' });
+      return true;
+    }
+    const enrolledCount = db.users.filter((u) => u.role === 'student' && u.classId === classId).length;
+    if (enrolledCount > 0) {
+      sendJson(res, 400, {
+        error: `Cannot delete a class with ${enrolledCount} enrolled student(s). Reassign them or archive the class instead.`,
+      });
+      return true;
+    }
+    db.classes = db.classes.filter((c) => c.id !== classId);
+    db.teams = db.teams.filter((t) => t.classId !== classId);
+    db.assignments = db.assignments.filter((a) => a.classId !== classId);
+    db.announcements = (db.announcements || []).filter((a) => a.classId !== classId);
+    db.submissions = db.submissions.filter((s) => s.classId !== classId);
+    db.evaluations = db.evaluations.filter((e) => e.classId !== classId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'classes' });
+    sendJson(res, 200, { success: true, id: classId });
+    return true;
+  }
+
+  if (pathname === '/api/classes/join' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'student') {
+      sendJson(res, 403, { error: 'Only student accounts can join a class using a join code.' });
+      return true;
+    }
+    const code = String(body.joinCode || '').trim().toUpperCase();
+    if (!code) {
+      sendJson(res, 400, { error: 'Please enter a class join code.' });
+      return true;
+    }
+    const targetClass = db.classes.find(
+      (c) => !c.archived && String(c.joinCode || '').toUpperCase() === code
+    );
+    if (!targetClass) {
+      sendJson(res, 404, { error: 'Invalid or archived class join code.' });
+      return true;
+    }
+    if (requester.classId === targetClass.id) {
+      sendJson(res, 200, { success: true, classroom: targetClass, alreadyEnrolled: true });
+      return true;
+    }
+    requester.classId = targetClass.id;
+    requester.section = targetClass.name;
+    requester.teamId = null;
+    pushNotification(db, {
+      recipientRole: 'teacher',
+      classId: targetClass.id,
+      title: 'Student Joined Class',
+      message: `${requester.name} (${requester.roll || requester.username}) joined ${targetClass.name} via join code.`,
+      type: 'assignment',
+    });
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'users' });
+    sendJson(res, 200, { success: true, classroom: targetClass });
+    return true;
+  }
+
+  // 4b. ANNOUNCEMENTS (Admin-Only Stream Posts, Read-Only for Students)
+  if (pathname === '/api/announcements' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can post class announcements.' });
+      return true;
+    }
+    if (!body.classId || !db.classes.some((c) => c.id === body.classId)) {
+      sendJson(res, 400, { error: 'Valid target class is required.' });
+      return true;
+    }
+    const content = String(body.content || '').trim();
+    if (!content) {
+      sendJson(res, 400, { error: 'Announcement message cannot be empty.' });
+      return true;
+    }
+    const cls = db.classes.find((c) => c.id === body.classId);
+    const ann = {
+      id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      classId: String(body.classId),
+      title: String(body.title || '').trim(),
+      content,
+      pinned: Boolean(body.pinned),
+      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      authorId: requester.id,
+      authorName: requester.name,
+      createdAt: new Date().toISOString(),
+    };
+    db.announcements = [ann, ...(db.announcements || [])];
+    pushNotification(db, {
+      recipientRole: 'student',
+      classId: ann.classId,
+      title: `Announcement — ${cls?.name || 'Class'}`,
+      message: ann.title || ann.content.slice(0, 120),
+      type: 'announcement',
+    });
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'announcements' });
+    sendJson(res, 201, { success: true, announcement: ann });
+    return true;
+  }
+
+  if (pathname === '/api/announcements/edit' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can modify announcements.' });
+      return true;
+    }
+    const target = (db.announcements || []).find((a) => a.id === String(body.id));
+    if (!target) {
+      sendJson(res, 404, { error: 'Announcement not found.' });
+      return true;
+    }
+    if (body.title !== undefined) target.title = String(body.title).trim();
+    if (body.content !== undefined) target.content = String(body.content).trim();
+    if (body.pinned !== undefined) target.pinned = Boolean(body.pinned);
+    if (Array.isArray(body.attachments)) target.attachments = body.attachments;
+    target.updatedAt = new Date().toISOString();
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'announcements' });
+    sendJson(res, 200, { success: true, announcement: target });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/announcements/') && method === 'DELETE') {
+    const annId = pathname.replace('/api/announcements/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can delete announcements.' });
+      return true;
+    }
+    db.announcements = (db.announcements || []).filter((a) => a.id !== annId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'announcements' });
+    sendJson(res, 200, { success: true, id: annId });
     return true;
   }
 
@@ -434,17 +655,26 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 400, { error: 'Selected Class does not exist.' });
       return true;
     }
-    const instants = normalizeInstants(body.instants);
-    if (instants.length === 0) {
-      sendJson(res, 400, { error: 'At least one marking instant is required.' });
-      return true;
-    }
-    const totalWeight = getAssignmentTotalWeightage({ instants });
-    if (Math.abs(totalWeight - 100) > 0.05) {
-      sendJson(res, 400, {
-        error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
-      });
-      return true;
+    const itemType = ['assignment', 'material', 'question'].includes(body.itemType)
+      ? body.itemType
+      : 'assignment';
+    const status = ['published', 'draft', 'scheduled'].includes(body.status)
+      ? body.status
+      : 'published';
+    const rawInstants = normalizeInstants(body.instants);
+    const requiresRubric = itemType === 'assignment' || (itemType === 'question' && rawInstants.length > 0);
+    if (requiresRubric) {
+      if (rawInstants.length === 0) {
+        sendJson(res, 400, { error: 'At least one marking instant is required for an assignment.' });
+        return true;
+      }
+      const totalWeight = getAssignmentTotalWeightage({ instants: rawInstants });
+      if (Math.abs(totalWeight - 100) > 0.05) {
+        sendJson(res, 400, {
+          error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
+        });
+        return true;
+      }
     }
 
     const newAssignment = {
@@ -452,14 +682,39 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       classId: String(body.classId),
       title: String(body.title).trim(),
       description: String(body.description || '').trim(),
+      topic: String(body.topic || '').trim(),
+      itemType,
+      status,
+      scheduledFor: status === 'scheduled' ? String(body.scheduledFor || '') : '',
       dueDate: String(body.dueDate || ''),
-      allowMediaSubmission: body.allowMediaSubmission !== false,
-      instants,
+      dueTime: String(body.dueTime || ''),
+      allowMediaSubmission: itemType === 'material' ? false : body.allowMediaSubmission !== false,
+      acceptingSubmissions: body.acceptingSubmissions !== false,
+      lockAfterDue: Boolean(body.lockAfterDue),
+      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      questionPrompt: String(body.questionPrompt || '').trim(),
+      questionType: body.questionType === 'mcq' ? 'mcq' : 'short_answer',
+      questionOptions: Array.isArray(body.questionOptions)
+        ? body.questionOptions.map((o) => String(o).trim()).filter(Boolean)
+        : [],
+      instants: itemType === 'material' ? [] : rawInstants,
       createdBy: requester.id,
       createdAt: new Date().toISOString(),
     };
 
     db.assignments = [newAssignment, ...db.assignments];
+    if (status === 'published') {
+      const typeLabel =
+        itemType === 'material' ? 'New Material' : itemType === 'question' ? 'New Question' : 'New Assignment';
+      pushNotification(db, {
+        recipientRole: 'student',
+        classId: newAssignment.classId,
+        assignmentId: newAssignment.id,
+        title: typeLabel,
+        message: `${newAssignment.title}${newAssignment.dueDate ? ` (Due: ${newAssignment.dueDate})` : ''}`,
+        type: 'assignment',
+      });
+    }
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
     sendJson(res, 201, { success: true, assignment: newAssignment });
@@ -479,30 +734,57 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 404, { error: 'Assignment not found.' });
       return true;
     }
+    const prevStatus = existing.status || 'published';
     if (body.title) existing.title = String(body.title).trim();
     if (body.description !== undefined) existing.description = String(body.description).trim();
+    if (body.topic !== undefined) existing.topic = String(body.topic).trim();
+    if (['assignment', 'material', 'question'].includes(body.itemType)) {
+      existing.itemType = body.itemType;
+    }
+    if (['published', 'draft', 'scheduled'].includes(body.status)) {
+      existing.status = body.status;
+    }
+    if (body.scheduledFor !== undefined) existing.scheduledFor = String(body.scheduledFor || '');
     if (body.dueDate !== undefined) existing.dueDate = String(body.dueDate);
+    if (body.dueTime !== undefined) existing.dueTime = String(body.dueTime);
     if (body.allowMediaSubmission !== undefined) {
       existing.allowMediaSubmission = Boolean(body.allowMediaSubmission);
+    }
+    if (body.acceptingSubmissions !== undefined) {
+      existing.acceptingSubmissions = Boolean(body.acceptingSubmissions);
+    }
+    if (body.lockAfterDue !== undefined) {
+      existing.lockAfterDue = Boolean(body.lockAfterDue);
+    }
+    if (Array.isArray(body.attachments)) existing.attachments = body.attachments;
+    if (body.questionPrompt !== undefined) existing.questionPrompt = String(body.questionPrompt).trim();
+    if (body.questionType === 'mcq' || body.questionType === 'short_answer') {
+      existing.questionType = body.questionType;
+    }
+    if (Array.isArray(body.questionOptions)) {
+      existing.questionOptions = body.questionOptions.map((o) => String(o).trim()).filter(Boolean);
     }
     if (body.classId && db.classes.some((c) => c.id === body.classId)) {
       existing.classId = String(body.classId);
     }
     if (Array.isArray(body.instants)) {
       const instants = normalizeInstants(body.instants);
-      if (instants.length === 0) {
-        sendJson(res, 400, { error: 'At least one marking instant is required.' });
-        return true;
+      const effectiveType = existing.itemType || 'assignment';
+      if (effectiveType === 'assignment' || (effectiveType === 'question' && instants.length > 0)) {
+        if (instants.length === 0) {
+          sendJson(res, 400, { error: 'At least one marking instant is required.' });
+          return true;
+        }
+        const totalWeight = getAssignmentTotalWeightage({ instants });
+        if (Math.abs(totalWeight - 100) > 0.05) {
+          sendJson(res, 400, {
+            error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
+          });
+          return true;
+        }
       }
-      const totalWeight = getAssignmentTotalWeightage({ instants });
-      if (Math.abs(totalWeight - 100) > 0.05) {
-        sendJson(res, 400, {
-          error: `Marking instant weightages must sum to 100% (currently ${totalWeight}%).`,
-        });
-        return true;
-      }
-      existing.instants = instants;
-      const validInstantIds = new Set(instants.map((i) => i.id));
+      existing.instants = effectiveType === 'material' ? [] : instants;
+      const validInstantIds = new Set(existing.instants.map((i) => i.id));
       db.evaluations = db.evaluations.map((ev) => {
         if (ev.assignmentId !== existing.id) return ev;
         const cleanedScores = {};
@@ -517,9 +799,115 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       });
     }
 
+    if (prevStatus !== 'published' && existing.status === 'published') {
+      pushNotification(db, {
+        recipientRole: 'student',
+        classId: existing.classId,
+        assignmentId: existing.id,
+        title: 'Published to Classwork',
+        message: `${existing.title}${existing.dueDate ? ` (Due: ${existing.dueDate})` : ''}`,
+        type: 'assignment',
+      });
+    }
+
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
     sendJson(res, 200, { success: true, assignment: existing });
+    return true;
+  }
+
+  if (pathname === '/api/assignments/reuse' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can reuse assignments.' });
+      return true;
+    }
+    const source = db.assignments.find((a) => a.id === String(body.assignmentId));
+    const targetClassId = String(body.targetClassId || '');
+    if (!source || !db.classes.some((c) => c.id === targetClassId)) {
+      sendJson(res, 404, { error: 'Source assignment or target class not found.' });
+      return true;
+    }
+    const ts = Date.now();
+    const copied = {
+      ...source,
+      id: `asgn-${ts}-${Math.random().toString(36).slice(2, 6)}`,
+      classId: targetClassId,
+      title: String(body.title || source.title).trim(),
+      status: body.status === 'published' ? 'published' : 'draft',
+      scheduledFor: '',
+      instants: (source.instants || []).map((inst, idx) => ({
+        ...inst,
+        id: `inst-${ts}-${idx + 1}`,
+      })),
+      createdBy: requester.id,
+      createdAt: new Date().toISOString(),
+    };
+    db.assignments = [copied, ...db.assignments];
+    if (copied.status === 'published') {
+      pushNotification(db, {
+        recipientRole: 'student',
+        classId: copied.classId,
+        assignmentId: copied.id,
+        title: 'New Assignment',
+        message: `${copied.title}${copied.dueDate ? ` (Due: ${copied.dueDate})` : ''}`,
+        type: 'assignment',
+      });
+    }
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
+    sendJson(res, 201, { success: true, assignment: copied });
+    return true;
+  }
+
+  // Student private response to Check-In Question
+  if (pathname === '/api/questions/respond' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'student') {
+      sendJson(res, 403, { error: 'Only students can submit question responses.' });
+      return true;
+    }
+    const asgn = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!asgn || asgn.itemType !== 'question' || requester.classId !== asgn.classId) {
+      sendJson(res, 404, { error: 'Question not found for your class.' });
+      return true;
+    }
+    if (isSubmissionLocked(asgn)) {
+      sendJson(res, 403, { error: 'Responses are closed for this question.' });
+      return true;
+    }
+    const answerText = String(body.answerText || '').trim();
+    const selectedOption = body.selectedOption ? String(body.selectedOption).trim() : '';
+    if (!answerText && !selectedOption) {
+      sendJson(res, 400, { error: 'Please provide an answer or choose an option.' });
+      return true;
+    }
+    const rec = {
+      id: `qr-${asgn.id}::${requester.id}`,
+      assignmentId: asgn.id,
+      classId: asgn.classId,
+      studentId: requester.id,
+      answerText,
+      selectedOption: selectedOption || undefined,
+      submittedAt: new Date().toISOString(),
+    };
+    const list = Array.isArray(db.questionResponses) ? db.questionResponses : [];
+    db.questionResponses = [rec, ...list.filter((r) => r.id !== rec.id)];
+    pushNotification(db, {
+      recipientRole: 'teacher',
+      classId: asgn.classId,
+      assignmentId: asgn.id,
+      title: 'Question Response',
+      message: `${requester.name} answered "${asgn.title}".`,
+      type: 'question',
+    });
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'questionResponses' });
+    sendJson(res, 200, { success: true, response: rec });
     return true;
   }
 
@@ -536,6 +924,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     db.submissions = db.submissions.filter((s) => s.assignmentId !== asgnId);
     db.evaluations = db.evaluations.filter((e) => e.assignmentId !== asgnId);
     db.adminComments = db.adminComments.filter((c) => c.assignmentId !== asgnId);
+    db.questionResponses = (db.questionResponses || []).filter((q) => q.assignmentId !== asgnId);
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'assignments' });
     sendJson(res, 200, { success: true, id: asgnId });
@@ -560,6 +949,10 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       sendJson(res, 403, { error: 'You cannot submit to an assignment outside your enrolled class.' });
       return true;
     }
+    if (requester.role === 'student' && isSubmissionLocked(assignment)) {
+      sendJson(res, 403, { error: 'Submissions are closed or locked past the due deadline for this assignment.' });
+      return true;
+    }
     const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
     const derivedTitle = String(body.title || '').trim() || rawAttachments[0]?.name || '';
     if (!derivedTitle) {
@@ -573,6 +966,8 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       ? db.users.filter((u) => u.role === 'student' && u.teamId === teamId)
       : [];
     const submittedAt = new Date().toISOString();
+    const dueMs = computeAssignmentDueDateTime(assignment);
+    const isLate = dueMs !== null && new Date(submittedAt).getTime() > dueMs;
 
     const submission = {
       id: body.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -585,6 +980,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       attachments: rawAttachments,
       contributorIds: Array.isArray(body.contributorIds) ? body.contributorIds.map(String) : [requester.id],
       submittedAt,
+      isLate,
       approvalRequired: isTeamStudentSubmission,
       approvedBy: [requester.id],
       rejectedBy: [],
@@ -595,6 +991,26 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     const approval = computeSubmissionApprovalState(submission, teamMembers);
     if (approval.isFullyApproved) {
       submission.approvedAt = submittedAt;
+      const tm = teamId ? db.teams.find((t) => t.id === teamId) : null;
+      pushNotification(db, {
+        recipientRole: 'teacher',
+        classId: assignment.classId,
+        teamId: teamId || undefined,
+        assignmentId: assignment.id,
+        title: 'New Deliverable Submitted',
+        message: `${tm?.name || requester.name} turned in "${submission.title}" for ${assignment.title}${isLate ? ' (Late)' : ''}.`,
+        type: 'submission',
+      });
+    } else if (teamId) {
+      pushNotification(db, {
+        recipientRole: 'student',
+        classId: assignment.classId,
+        teamId,
+        assignmentId: assignment.id,
+        title: 'Teammate Approval Needed',
+        message: `${requester.name} uploaded "${submission.title}" for ${assignment.title}. Accept so faculty can view it.`,
+        type: 'team_consent',
+      });
     }
 
     db.submissions = [submission, ...db.submissions.filter((s) => s.id !== submission.id)];
@@ -670,6 +1086,19 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
 
     const nextApproval = computeSubmissionApprovalState(sub, teamMembers);
     sub.approvedAt = nextApproval.isFullyApproved ? new Date().toISOString() : null;
+    if (nextApproval.isFullyApproved) {
+      const tm = sub.teamId ? db.teams.find((t) => t.id === sub.teamId) : null;
+      const asgn = db.assignments.find((a) => a.id === sub.assignmentId);
+      pushNotification(db, {
+        recipientRole: 'teacher',
+        classId: sub.classId,
+        teamId: sub.teamId || undefined,
+        assignmentId: sub.assignmentId,
+        title: 'Team Deliverable Approved (Ready to Grade)',
+        message: `${tm?.name || 'Team'} reached ${nextApproval.approvedCount}/${nextApproval.requiredCount} approvals for "${sub.title}"${asgn ? ` (${asgn.title})` : ''}.`,
+        type: 'submission',
+      });
+    }
 
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'submissions' });
@@ -742,10 +1171,17 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       };
 
       const sanitizedScores = { ...(existing.scores || {}) };
+      let scoresChanged = false;
       if (rec.scores && typeof rec.scores === 'object') {
         for (const [instantId, scoreObj] of Object.entries(rec.scores)) {
           const instDef = instantMap.get(instantId);
           if (!instDef || !scoreObj || typeof scoreObj !== 'object') continue;
+          const prevEntry = existing.scores?.[instantId];
+          const prevMarks =
+            prevEntry && prevEntry.marks !== undefined && prevEntry.marks !== null
+              ? Number(prevEntry.marks)
+              : null;
+          const prevCompleted = Boolean(prevEntry?.completed);
           const rawVal = scoreObj.marks;
           const hasNum =
             rawVal !== null &&
@@ -756,6 +1192,9 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
             ? Math.max(0, Math.min(instDef.maxMarks, Number(rawVal)))
             : null;
           const completed = Boolean(scoreObj.completed || marks !== null);
+          if (marks !== prevMarks || completed !== prevCompleted) {
+            scoresChanged = true;
+          }
           sanitizedScores[instantId] = {
             marks,
             completed,
@@ -765,11 +1204,36 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
         }
       }
 
+      const hasScoredEntry = Object.values(sanitizedScores).some(
+        (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
+      );
+      const explicitReturned =
+        rec.returned !== undefined
+          ? Boolean(rec.returned)
+          : body.returned !== undefined
+          ? Boolean(body.returned)
+          : undefined;
+      const nextReturned =
+        explicitReturned !== undefined
+          ? explicitReturned
+          : !hasScoredEntry || scoresChanged
+          ? false
+          : existing.returned !== undefined
+          ? existing.returned
+          : false;
+
       evalMap.set(evalId, {
         ...existing,
         teamId: student.teamId || existing.teamId || null,
         scores: sanitizedScores,
         adminRemark: rec.adminRemark !== undefined ? String(rec.adminRemark).trim() : existing.adminRemark,
+        returned: nextReturned,
+        returnedAt:
+          explicitReturned === true
+            ? nowIso
+            : nextReturned
+            ? existing.returnedAt || null
+            : null,
         updatedAt: nowIso,
       });
     }
@@ -778,6 +1242,124 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
     sendJson(res, 200, { success: true, count: records.length });
+    return true;
+  }
+
+  // Release / Return Draft Grades to Students (Classroom Return Flow)
+  if (pathname === '/api/evaluations/return' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can return grades.' });
+      return true;
+    }
+    const assignment = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!assignment) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+    const studentIdFilter = Array.isArray(body.studentIds)
+      ? new Set(body.studentIds.map(String))
+      : null;
+    const teamIdFilter = body.teamId ? String(body.teamId) : null;
+    const nowIso = new Date().toISOString();
+    const returnedStudents = [];
+
+    db.evaluations = db.evaluations.map((ev) => {
+      if (ev.assignmentId !== assignment.id) return ev;
+      if (studentIdFilter && !studentIdFilter.has(ev.studentId)) return ev;
+      if (teamIdFilter && ev.teamId !== teamIdFilter) return ev;
+      const hasScoredEntry = Object.values(ev.scores || {}).some(
+        (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
+      );
+      if (!hasScoredEntry || ev.returned !== false) return ev;
+      returnedStudents.push({ studentId: ev.studentId, teamId: ev.teamId || undefined });
+      return { ...ev, returned: true, returnedAt: nowIso, updatedAt: nowIso };
+    });
+
+    for (const target of returnedStudents) {
+      pushNotification(db, {
+        recipientRole: 'student',
+        recipientId: target.studentId,
+        classId: assignment.classId,
+        teamId: target.teamId,
+        assignmentId: assignment.id,
+        title: 'Grades Returned',
+        message: `Your evaluation marks for "${assignment.title}" have been released by faculty.`,
+        type: 'grade_returned',
+      });
+    }
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
+    sendJson(res, 200, { success: true, returnedCount: returnedStudents.length });
+    return true;
+  }
+
+  // 9b. COMMENT BANK (Reusable Feedback Templates — Teacher Only)
+  if (pathname === '/api/comment-bank' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can manage the comment bank.' });
+      return true;
+    }
+    const label = String(body.label || '').trim();
+    const text = String(body.text || '').trim();
+    if (!label || !text) {
+      sendJson(res, 400, { error: 'Label and remark text are required.' });
+      return true;
+    }
+    const item = {
+      id: `cb-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      label,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+    db.commentBank = [item, ...(db.commentBank || [])];
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'commentBank' });
+    sendJson(res, 201, { success: true, item });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/comment-bank/') && method === 'DELETE') {
+    const itemId = pathname.replace('/api/comment-bank/', '').trim();
+    const requesterId = parsedUrl.searchParams.get('requesterId');
+    const db = getDb();
+    const requester = getRequester(db, requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can manage the comment bank.' });
+      return true;
+    }
+    db.commentBank = (db.commentBank || []).filter((i) => i.id !== itemId);
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'commentBank' });
+    sendJson(res, 200, { success: true, id: itemId });
+    return true;
+  }
+
+  // 9c. NOTIFICATIONS (Mark Read)
+  if (pathname === '/api/notifications/read' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester) {
+      sendJson(res, 401, { error: 'Authentication required.' });
+      return true;
+    }
+    const targetId = body.notificationId ? String(body.notificationId) : null;
+    db.notifications = (db.notifications || []).map((n) => {
+      if (targetId && n.id !== targetId) return n;
+      const readSet = new Set(Array.isArray(n.readBy) ? n.readBy : []);
+      readSet.add(requester.id);
+      return { ...n, readBy: Array.from(readSet) };
+    });
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'notifications' });
+    sendJson(res, 200, { success: true });
     return true;
   }
 

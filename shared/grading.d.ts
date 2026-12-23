@@ -72,3 +72,12 @@ export function computeSubmissionApprovalState(
   submission: any,
   teamMembers: Array<{ id: string }>
 ): SubmissionApprovalState;
+export function generateJoinCode(): string;
+export function isAssignmentVisibleToStudent(assignment: any, nowMs?: number): boolean;
+export function computeAssignmentDueDateTime(assignment: any): number | null;
+export function isSubmissionLocked(assignment: any, nowMs?: number): boolean;
+export function getSubmissionDueStatus(
+  assignment: any,
+  submissions: any[],
+  nowMs?: number
+): 'turned_in_on_time' | 'turned_in_late' | 'missing' | 'assigned' | 'closed';

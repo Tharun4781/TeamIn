@@ -19,11 +19,18 @@ import {
   Inbox,
   FileCheck2,
   Clock,
+  Calendar,
+  FileSpreadsheet,
+  CopyPlus,
+  Archive,
 } from 'lucide-react';
 import type {
+  Announcement,
+  AppNotification,
   AppState,
   Assignment,
   Classroom,
+  ClassworkItemType,
   InstantScoreEntry,
   SubmissionAttachment,
   Team,
@@ -40,6 +47,10 @@ import { TeamProfileView } from './components/TeamProfileView';
 import { StudentDashboardView } from './components/StudentDashboardView';
 import { SubmissionPostCard } from './components/SubmissionPostCard';
 import { SubmissionGradingDrawer } from './components/SubmissionGradingDrawer';
+import { NotificationBell } from './components/NotificationBell';
+import { GradebookGridView } from './components/GradebookGridView';
+import { CalendarTodoView } from './components/CalendarTodoView';
+import { ClassWorkspaceView } from './components/ClassWorkspaceView';
 import { AcademicAssistantPanel } from './components/AcademicAssistantPanel';
 import {
   ClassModal,
@@ -55,6 +66,10 @@ const EMPTY_STATE: AppState = {
   users: [],
   teams: [],
   assignments: [],
+  announcements: [],
+  questionResponses: [],
+  commentBank: [],
+  notifications: [],
   submissions: [],
   evaluations: [],
   adminComments: [],
@@ -79,10 +94,21 @@ export function App() {
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
-  // Teacher Navigation & Filters (Zero Feed, Zero Chat, Zero Public Profiles)
+  // Teacher Navigation & Filters (Zero Student Chat, Zero Public Profiles)
   const [teacherView, setTeacherView] = useState<
-    'overview' | 'submissions' | 'assignments' | 'roster' | 'team-profile' | 'evaluate'
+    | 'overview'
+    | 'class-workspace'
+    | 'submissions'
+    | 'assignments'
+    | 'calendar'
+    | 'gradebook'
+    | 'roster'
+    | 'team-profile'
+    | 'evaluate'
   >('overview');
+  const [activeWorkspaceClassId, setActiveWorkspaceClassId] = useState<string | null>(null);
+  const [showArchivedClasses, setShowArchivedClasses] = useState(false);
+  const [assignmentInitialType, setAssignmentInitialType] = useState<ClassworkItemType>('assignment');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
   const [teamSubmissionFilter, setTeamSubmissionFilter] = useState<'ALL' | 'NEEDS_REVIEW' | 'SUBMITTED'>('ALL');
   const [submissionsAsgnFilter, setSubmissionsAsgnFilter] = useState<string>('ALL');
@@ -266,9 +292,156 @@ export function App() {
     return data;
   };
 
-  const handleSaveClass = async (payload: { id?: string; name: string; code: string; semester: string }) => {
+  const handleSaveClass = async (payload: {
+    id?: string;
+    name: string;
+    code: string;
+    semester: string;
+    archived?: boolean;
+    regenerateJoinCode?: boolean;
+  }) => {
     await apiPost(payload.id ? '/api/classes/edit' : '/api/classes', payload);
     showToast('Class Saved', `${payload.name} updated.`);
+  };
+
+  const handleDuplicateClass = async (cls: Classroom) => {
+    await apiPost('/api/classes/duplicate', { classId: cls.id, copyClasswork: true });
+    showToast('Class Duplicated', `Copied ${cls.name} with classwork saved as drafts.`);
+  };
+
+  const handleToggleArchiveClass = async (cls: Classroom) => {
+    await apiPost('/api/classes/edit', { id: cls.id, archived: !cls.archived });
+    showToast(cls.archived ? 'Class Restored' : 'Class Archived', `${cls.name} updated.`);
+  };
+
+  const handleDeleteClass = async (cls: Classroom) => {
+    if (!currentUser || !confirm(`Delete empty class "${cls.name}"?`)) return;
+    try {
+      const res = await fetch(
+        `/api/classes/${encodeURIComponent(cls.id)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not delete class.');
+      await fetchScopedState(currentUser.id);
+      setActiveWorkspaceClassId(null);
+      setTeacherView('overview');
+      showToast('Class Deleted', `${cls.name} removed.`);
+    } catch (err: any) {
+      showToast('Error', err?.message || 'Could not delete class.', 'error');
+    }
+  };
+
+  const handleJoinClassByCode = async (joinCode: string) => {
+    const res = await apiPost('/api/classes/join', { joinCode });
+    showToast(
+      res?.alreadyEnrolled ? 'Already Enrolled' : 'Joined Class',
+      `Enrolled in ${res?.classroom?.name || 'class'}.`
+    );
+  };
+
+  const handleCreateAnnouncement = async (payload: {
+    classId: string;
+    title: string;
+    content: string;
+    pinned: boolean;
+    attachments: SubmissionAttachment[];
+  }) => {
+    await apiPost('/api/announcements', payload);
+    showToast('Announcement Posted', 'Visible read-only to all students in the class.');
+  };
+
+  const handleTogglePinAnnouncement = async (ann: Announcement) => {
+    await apiPost('/api/announcements/edit', { id: ann.id, pinned: !ann.pinned });
+  };
+
+  const handleDeleteAnnouncement = async (annId: string) => {
+    if (!currentUser) return;
+    const res = await fetch(
+      `/api/announcements/${encodeURIComponent(annId)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+      { method: 'DELETE' }
+    );
+    if (!res.ok) return;
+    await fetchScopedState(currentUser.id);
+    showToast('Announcement Deleted', 'Removed from class stream.');
+  };
+
+  const handleToggleAcceptingSubmissions = async (asgn: Assignment) => {
+    const next = asgn.acceptingSubmissions === false;
+    await apiPost('/api/assignments/edit', { id: asgn.id, acceptingSubmissions: next });
+    showToast(
+      next ? 'Submissions Reopened' : 'Submissions Locked',
+      `${asgn.title} is now ${next ? 'accepting' : 'closed to'} student turn-ins.`
+    );
+  };
+
+  const handleReuseAssignment = async (asgn: Assignment, targetClassId: string) => {
+    await apiPost('/api/assignments/reuse', {
+      assignmentId: asgn.id,
+      targetClassId,
+      status: 'draft',
+    });
+    const targetCls = appState.classes.find((c) => c.id === targetClassId);
+    showToast('Classwork Reused', `Copied "${asgn.title}" to ${targetCls?.name || 'class'} as Draft.`);
+  };
+
+  const handleAnswerQuestion = async (payload: {
+    assignmentId: string;
+    answerText: string;
+    selectedOption?: string;
+  }) => {
+    await apiPost('/api/questions/respond', payload);
+    showToast('Response Submitted', 'Your private answer was sent to faculty.');
+  };
+
+  const handleReturnGrades = async (
+    assignmentId: string,
+    studentIds?: string[],
+    teamId?: string
+  ) => {
+    const res = await apiPost('/api/evaluations/return', { assignmentId, studentIds, teamId });
+    const count = Number(res?.returnedCount || 0);
+    if (count === 0) {
+      showToast('Nothing to Return', 'No unreturned graded marks found for this selection.', 'info');
+      return;
+    }
+    showToast(
+      'Grades Returned',
+      `Released marks for ${count} student record(s) to students.`
+    );
+  };
+
+  const handleAddCommentBank = async (payload: { label: string; text: string }) => {
+    await apiPost('/api/comment-bank', payload);
+    showToast('Saved to Bank', `"${payload.label}" added for reuse.`);
+  };
+
+  const handleDeleteCommentBank = async (id: string) => {
+    if (!currentUser) return;
+    const res = await fetch(
+      `/api/comment-bank/${encodeURIComponent(id)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+      { method: 'DELETE' }
+    );
+    if (!res.ok) return;
+    await fetchScopedState(currentUser.id);
+  };
+
+  const handleMarkNotificationRead = async (notificationId?: string) => {
+    if (!currentUser) return;
+    await apiPost('/api/notifications/read', { notificationId });
+  };
+
+  const handleSelectNotification = (notif: AppNotification) => {
+    if (isTeacher) {
+      if (notif.teamId && notif.assignmentId) {
+        openReviewDrawer(notif.teamId, notif.assignmentId);
+      } else if (notif.type === 'submission') {
+        setTeacherView('submissions');
+      } else if (notif.classId) {
+        setActiveWorkspaceClassId(notif.classId);
+        setTeacherView('class-workspace');
+      }
+    }
   };
 
   const handleSaveTeam = async (payload: {
@@ -289,7 +462,41 @@ export function App() {
 
   const handleSaveAssignment = async (payload: any) => {
     await apiPost(payload.id ? '/api/assignments/edit' : '/api/assignments', payload);
-    showToast('Assignment Published', `${payload.title} saved with 100% weightage rubric.`);
+    const isEdit = Boolean(payload.id);
+    const itemType = payload.itemType || 'assignment';
+    const status = payload.status || 'published';
+    const kindLabel =
+      itemType === 'material' ? 'Material' : itemType === 'question' ? 'Question' : 'Assignment';
+
+    if (status === 'draft') {
+      showToast(
+        `${kindLabel} Saved as Draft`,
+        `${payload.title} is hidden from students until published.`
+      );
+    } else if (status === 'scheduled') {
+      const when = payload.scheduledFor
+        ? new Date(payload.scheduledFor).toLocaleString()
+        : 'the scheduled time';
+      showToast(
+        `${kindLabel} Scheduled`,
+        `${payload.title} will appear to students at ${when}.`
+      );
+    } else if (itemType === 'material') {
+      showToast(
+        isEdit ? 'Material Updated' : 'Material Posted',
+        `${payload.title} is now available in Classwork.`
+      );
+    } else if (itemType === 'question') {
+      showToast(
+        isEdit ? 'Question Updated' : 'Question Posted',
+        `${payload.title} is now open for student responses.`
+      );
+    } else {
+      showToast(
+        isEdit ? 'Assignment Updated' : 'Assignment Published',
+        `${payload.title} saved with 100% weightage rubric.`
+      );
+    }
   };
 
   const handleDeleteAssignment = async (asgn: Assignment) => {
@@ -551,111 +758,46 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[#F6F7F9] text-slate-900 flex flex-col">
-      {/* Formal Top Header */}
+      {/* Formal Top Header (Two-row Google Classroom layout for Teachers — zero clipping at any width) */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           {/* Left: Brand Seal */}
-          <div className="flex items-center gap-6">
-            <button
-              type="button"
-              onClick={() => isTeacher && setTeacherView('overview')}
-              className="flex items-center gap-2.5 text-left"
-            >
-              <img
-                src="/teamin-logo-formal.svg"
-                alt="TeamIn"
-                className="w-8 h-8 rounded"
-              />
-              <div>
-                <div className="text-sm font-semibold text-slate-900 leading-tight">TeamIn</div>
-                <div className="text-[11px] text-slate-500 leading-tight">
-                  {isTeacher ? 'Faculty Administration' : 'Student Portal'}
-                </div>
+          <button
+            type="button"
+            onClick={() => isTeacher && setTeacherView('overview')}
+            className="flex items-center gap-2 sm:gap-2.5 text-left min-w-0 shrink-0"
+          >
+            <img
+              src="/teamin-logo-formal.svg"
+              alt="TeamIn"
+              className="w-8 h-8 rounded shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-900 leading-tight truncate">TeamIn</div>
+              <div className="hidden sm:block text-[11px] text-slate-500 leading-tight truncate">
+                {isTeacher ? 'Faculty Administration' : 'Student Portal'}
               </div>
-            </button>
+            </div>
+          </button>
 
-            {/* Navigation (Teacher ONLY sees directory & assignments; zero Feed, zero Chat!) */}
-            {isTeacher && (
-              <nav className="hidden md:flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setTeacherView('overview')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    teacherView === 'overview' || teacherView === 'team-profile'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  <span>Teams & Classes</span>
-                </button>
+          {/* Right Controls: Notification Bell, AI Assistant, PDF Export (Teacher), Session Logout */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <NotificationBell
+              currentUserId={currentUser.id}
+              notifications={appState.notifications || []}
+              onMarkRead={handleMarkNotificationRead}
+              onSelectNotification={handleSelectNotification}
+            />
 
-                <button
-                  type="button"
-                  onClick={() => setTeacherView('submissions')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    teacherView === 'submissions'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <Inbox className="w-3.5 h-3.5" />
-                  <span>Submissions</span>
-                  {needsReviewSubmissions.length > 0 ? (
-                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white leading-none">
-                      {needsReviewSubmissions.length}
-                    </span>
-                  ) : approvedSubmissions.length > 0 ? (
-                    <span
-                      className={`px-1.5 py-0.5 text-[10px] font-mono rounded-full leading-none ${
-                        teacherView === 'submissions'
-                          ? 'bg-slate-700 text-white'
-                          : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {approvedSubmissions.length}
-                    </span>
-                  ) : null}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTeacherView('assignments')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    teacherView === 'assignments' || teacherView === 'evaluate'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <ClipboardList className="w-3.5 h-3.5" />
-                  <span>Assignments ({appState.assignments.length})</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTeacherView('roster')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    teacherView === 'roster'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>Roster & Admins</span>
-                </button>
-              </nav>
-            )}
-          </div>
-
-          {/* Right Controls: AI Assistant, PDF Export (Teacher), Session Logout */}
-          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setIsAssistantOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-950 hover:bg-blue-900 text-white rounded-md transition-colors"
+              aria-label="AI Assistant"
+              title="AI Assistant"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium bg-blue-950 hover:bg-blue-900 text-white rounded-md transition-colors"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Assistant</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">AI Assistant</span>
             </button>
 
             {isTeacher && (
@@ -690,51 +832,109 @@ export function App() {
           </div>
         </div>
 
-        {/* Mobile Teacher Sub-Nav */}
+        {/* Dedicated Teacher Navigation Bar (responsive scroll on mobile, full room on desktop; zero Feed, zero Chat) */}
         {isTeacher && (
-          <div className="md:hidden px-4 py-2 border-t border-slate-100 flex items-center gap-2 overflow-x-auto bg-slate-50">
-            <button
-              type="button"
-              onClick={() => setTeacherView('overview')}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap ${
-                teacherView === 'overview' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Teams & Classes
-            </button>
-            <button
-              type="button"
-              onClick={() => setTeacherView('submissions')}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap inline-flex items-center gap-1 ${
-                teacherView === 'submissions' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              <span>Submissions</span>
-              {needsReviewSubmissions.length > 0 && (
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white leading-none">
-                  {needsReviewSubmissions.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTeacherView('assignments')}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap ${
-                teacherView === 'assignments' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Assignments
-            </button>
-            <button
-              type="button"
-              onClick={() => setTeacherView('roster')}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap ${
-                teacherView === 'roster' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Roster & Admins
-            </button>
-          </div>
+          <nav
+            aria-label="Primary navigation"
+            className="border-t border-slate-100 bg-slate-50/70"
+          >
+            <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-11 flex items-center gap-1 sm:gap-1.5 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setTeacherView('overview')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'overview' ||
+                  teacherView === 'team-profile' ||
+                  teacherView === 'class-workspace'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Teams & Classes</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTeacherView('submissions')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'submissions'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5" />
+                <span>Submissions</span>
+                {needsReviewSubmissions.length > 0 ? (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white leading-none">
+                    {needsReviewSubmissions.length}
+                  </span>
+                ) : approvedSubmissions.length > 0 ? (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-mono rounded-full leading-none ${
+                      teacherView === 'submissions'
+                        ? 'bg-slate-700 text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {approvedSubmissions.length}
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTeacherView('assignments')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'assignments' || teacherView === 'evaluate'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Classwork ({appState.assignments.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTeacherView('calendar')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'calendar'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Calendar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTeacherView('gradebook')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'gradebook'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Gradebook</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTeacherView('roster')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'roster'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>People</span>
+              </button>
+            </div>
+          </nav>
         )}
       </header>
 
@@ -745,13 +945,82 @@ export function App() {
             Synchronizing academic records...
           </div>
         ) : !isTeacher ? (
-          /* STUDENT PRIVATE PORTAL (No public profiles, no peer directory, no chat, no feed) */
+          /* STUDENT PRIVATE PORTAL (No public profiles, no peer directory, no chat) */
           <StudentDashboardView
             currentUser={currentUser}
             appState={appState}
             onCreateSubmission={handleCreateSubmission}
             onRespondSubmission={handleRespondSubmission}
             onDeleteSubmission={handleDeleteSubmission}
+            onJoinClassByCode={handleJoinClassByCode}
+            onAnswerQuestion={handleAnswerQuestion}
+          />
+        ) : teacherView === 'class-workspace' && activeWorkspaceClassId && classMap.has(activeWorkspaceClassId) ? (
+          /* TEACHER: DEDICATED CLASS WORKSPACE (Stream, Classwork, Teams & People, Grades) */
+          <ClassWorkspaceView
+            key={activeWorkspaceClassId}
+            classroom={classMap.get(activeWorkspaceClassId)!}
+            appState={appState}
+            onBack={() => setTeacherView('overview')}
+            onEditClass={(cls) => {
+              setClassToEdit(cls);
+              setIsClassModalOpen(true);
+            }}
+            onDuplicateClass={handleDuplicateClass}
+            onToggleArchiveClass={handleToggleArchiveClass}
+            onDeleteClass={handleDeleteClass}
+            onCreateAnnouncement={handleCreateAnnouncement}
+            onTogglePinAnnouncement={handleTogglePinAnnouncement}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onCreateClasswork={(itemType) => {
+              setSelectedClassFilter(activeWorkspaceClassId);
+              setAssignmentToEdit(null);
+              setAssignmentInitialType(itemType);
+              setIsAssignmentModalOpen(true);
+            }}
+            onEditAssignment={(asgn) => {
+              setAssignmentToEdit(asgn);
+              setIsAssignmentModalOpen(true);
+            }}
+            onDeleteAssignment={handleDeleteAssignment}
+            onToggleAcceptingSubmissions={handleToggleAcceptingSubmissions}
+            onReuseAssignment={handleReuseAssignment}
+            onCreateTeam={() => {
+              setSelectedClassFilter(activeWorkspaceClassId);
+              setTeamToEdit(null);
+              setIsTeamModalOpen(true);
+            }}
+            onOpenTeamProfile={(teamId) => {
+              setSelectedTeamId(teamId);
+              setTeacherView('team-profile');
+            }}
+            onReviewTeam={openReviewDrawer}
+            onOpenFullMatrix={(asgnId) => {
+              setSelectedAssignmentId(asgnId);
+              setTeacherView('evaluate');
+            }}
+            onReturnGrades={handleReturnGrades}
+            onPostAdminComment={handlePostAdminComment}
+            onDeleteAdminComment={handleDeleteAdminComment}
+            isTeamAssignmentGraded={isTeamAssignmentGraded}
+          />
+        ) : teacherView === 'calendar' ? (
+          /* TEACHER: ACADEMIC CALENDAR & DEADLINES */
+          <CalendarTodoView
+            appState={appState}
+            currentUser={currentUser}
+            isTeacher
+            onOpenItem={(asgn) => {
+              setActiveWorkspaceClassId(asgn.classId);
+              setTeacherView('class-workspace');
+            }}
+          />
+        ) : teacherView === 'gradebook' ? (
+          /* TEACHER: CROSS-ASSIGNMENT SPREADSHEET GRADEBOOK & CSV EXPORT */
+          <GradebookGridView
+            appState={appState}
+            onReviewTeam={(teamId, asgnId) => openReviewDrawer(teamId, asgnId)}
+            onReturnGrades={handleReturnGrades}
           />
         ) : teacherView === 'evaluate' && activeEvaluateAssignment ? (
           /* TEACHER: MULTI-INSTANT ASSIGNMENT MATRIX GRADER */
@@ -987,14 +1256,38 @@ export function App() {
                     >
                       <div className="flex flex-wrap items-start justify-between gap-4">
                         <div>
-                          <div className="flex items-center gap-2.5 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <h2 className="text-base font-semibold text-slate-900">{asgn.title}</h2>
+                            <span className="px-2 py-0.5 text-[10px] font-medium uppercase bg-slate-100 text-slate-600 rounded">
+                              {asgn.itemType || 'assignment'}
+                            </span>
                             <span className="px-2 py-0.5 text-xs font-medium bg-blue-50 text-blue-900 border border-blue-200 rounded">
                               {cls?.name || 'Class'}
                             </span>
+                            {asgn.topic && (
+                              <span className="px-2 py-0.5 text-[11px] bg-slate-100 text-slate-700 rounded">
+                                {asgn.topic}
+                              </span>
+                            )}
+                            {asgn.status === 'draft' && (
+                              <span className="px-2 py-0.5 text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                                Draft
+                              </span>
+                            )}
+                            {asgn.status === 'scheduled' && (
+                              <span className="px-2 py-0.5 text-[11px] font-medium bg-blue-50 text-blue-900 border border-blue-200 rounded">
+                                Scheduled
+                              </span>
+                            )}
+                            {asgn.acceptingSubmissions === false && (
+                              <span className="px-2 py-0.5 text-[11px] font-medium bg-rose-50 text-rose-800 border border-rose-200 rounded">
+                                Locked
+                              </span>
+                            )}
                             {asgn.dueDate && (
                               <span className="px-2 py-0.5 text-[11px] font-mono bg-slate-100 text-slate-700 border border-slate-200 rounded">
                                 Due: {asgn.dueDate}
+                                {asgn.dueTime ? ` ${asgn.dueTime}` : ''}
                               </span>
                             )}
                           </div>
@@ -1004,30 +1297,66 @@ export function App() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSubmissionsAsgnFilter(asgn.id);
-                              setSelectedClassFilter(asgn.classId);
-                              setTeacherView('submissions');
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-md"
-                          >
-                            <Inbox className="w-3.5 h-3.5" />
-                            <span>View Posts</span>
-                          </button>
+                          {appState.classes.filter((c) => c.id !== asgn.classId && !c.archived).length > 0 && (
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (e.target.value) void handleReuseAssignment(asgn, e.target.value);
+                                e.target.value = '';
+                              }}
+                              className="px-2 py-1.5 text-[11px] border border-slate-300 bg-white rounded-md text-slate-700"
+                              title="Reuse / copy this item to another class"
+                            >
+                              <option value="">Copy to Class...</option>
+                              {appState.classes
+                                .filter((c) => c.id !== asgn.classId && !c.archived)
+                                .map((oc) => (
+                                  <option key={oc.id} value={oc.id}>
+                                    {oc.name}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedAssignmentId(asgn.id);
-                              setTeacherView('evaluate');
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-md"
-                          >
-                            <span>Full Matrix</span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
+                          {asgn.itemType !== 'material' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleAcceptingSubmissions(asgn)}
+                              className="px-2.5 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-md"
+                              title="Toggle accepting student submissions"
+                            >
+                              {asgn.acceptingSubmissions === false ? 'Reopen' : 'Lock'}
+                            </button>
+                          )}
+
+                          {(asgn.itemType === 'assignment' || !asgn.itemType) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubmissionsAsgnFilter(asgn.id);
+                                setSelectedClassFilter(asgn.classId);
+                                setTeacherView('submissions');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-md"
+                            >
+                              <Inbox className="w-3.5 h-3.5" />
+                              <span>View Posts</span>
+                            </button>
+                          )}
+
+                          {asgn.instants.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAssignmentId(asgn.id);
+                                setTeacherView('evaluate');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-md"
+                            >
+                              <span>Full Matrix</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1340,6 +1669,103 @@ export function App() {
               </button>
             </div>
 
+            {/* Class Cards Grid (Google Classroom-Style Launch Cards with Join Code & Workspace Access) */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  Classes ({appState.classes.filter((c) => showArchivedClasses || !c.archived).length})
+                </h2>
+                {appState.classes.some((c) => c.archived) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedClasses((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{showArchivedClasses ? 'Hide Archived' : 'Show Archived Classes'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {appState.classes
+                  .filter((c) => showArchivedClasses || !c.archived)
+                  .map((cls) => {
+                    const clsTeamCount = appState.teams.filter((t) => t.classId === cls.id).length;
+                    const clsStudentCount = students.filter((s) => s.classId === cls.id).length;
+                    const clsAsgnCount = appState.assignments.filter((a) => a.classId === cls.id).length;
+                    return (
+                      <div
+                        key={cls.id}
+                        className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm hover:border-slate-400 transition-colors flex flex-col justify-between gap-3"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveWorkspaceClassId(cls.id);
+                            setTeacherView('class-workspace');
+                          }}
+                          className="text-left space-y-1.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="text-base font-semibold text-slate-900 leading-snug">
+                              {cls.name}
+                            </div>
+                            <span className="px-2 py-0.5 text-[10px] font-mono bg-blue-50 text-blue-900 border border-blue-200 rounded shrink-0">
+                              {cls.code}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {cls.semester} {cls.archived ? '• Archived' : ''}
+                          </div>
+                          <div className="text-xs text-slate-600 font-mono">
+                            {clsTeamCount} Teams • {clsStudentCount} Students • {clsAsgnCount} Items
+                          </div>
+                        </button>
+
+                        <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono text-slate-500">
+                            Join: <strong className="text-slate-900">{cls.joinCode || 'AUTO'}</strong>
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDuplicateClass(cls)}
+                              className="p-1.5 rounded border border-slate-200 hover:bg-slate-50 text-slate-500"
+                              title="Duplicate Class"
+                            >
+                              <CopyPlus className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClassToEdit(cls);
+                                setIsClassModalOpen(true);
+                              }}
+                              className="p-1.5 rounded border border-slate-200 hover:bg-slate-50 text-slate-500"
+                              title="Class Settings & Archive"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveWorkspaceClassId(cls.id);
+                                setTeacherView('class-workspace');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded"
+                            >
+                              <span>Open</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
             {/* Class & Submission Filter Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1559,16 +1985,25 @@ export function App() {
             key={`${reviewTarget.teamId}::${reviewTarget.assignmentId}`}
             team={teamMap.get(reviewTarget.teamId)!}
             assignment={assignmentMap.get(reviewTarget.assignmentId)!}
+            teamQueue={appState.teams.filter(
+              (t) => t.classId === assignmentMap.get(reviewTarget.assignmentId)!.classId
+            )}
             initialSubmissionId={reviewTarget.submissionId}
             appState={appState}
             onClose={() => setReviewTarget(null)}
+            onSwitchTeam={(nextTeamId) =>
+              setReviewTarget((cur) => (cur ? { ...cur, teamId: nextTeamId, submissionId: undefined } : null))
+            }
             onOpenFullMatrix={(asgnId) => {
               setSelectedAssignmentId(asgnId);
               setTeacherView('evaluate');
             }}
+            onReturnTeamGrades={(asgnId, tmId) => handleReturnGrades(asgnId, undefined, tmId)}
             onSaveBulkEvaluations={handleSaveBulkEvaluations}
             onPostAdminComment={handlePostAdminComment}
             onDeleteAdminComment={handleDeleteAdminComment}
+            onAddCommentBank={handleAddCommentBank}
+            onDeleteCommentBank={handleDeleteCommentBank}
           />
         )}
 
@@ -1583,10 +2018,15 @@ export function App() {
       {isTeacher && isAssignmentModalOpen && (
         <AssignmentModal
           classes={appState.classes}
+          existingAssignments={appState.assignments}
           assignmentToEdit={assignmentToEdit}
           defaultClassId={selectedClassFilter !== 'ALL' ? selectedClassFilter : undefined}
+          initialItemType={assignmentInitialType}
           onSave={handleSaveAssignment}
-          onClose={() => setIsAssignmentModalOpen(false)}
+          onClose={() => {
+            setIsAssignmentModalOpen(false);
+            setAssignmentInitialType('assignment');
+          }}
         />
       )}
 

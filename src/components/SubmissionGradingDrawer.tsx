@@ -13,6 +13,8 @@ import {
   ExternalLink,
   Calendar,
   Users,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   AppState,
@@ -20,17 +22,25 @@ import type {
   InstantScoreEntry,
   Team,
 } from '../types';
-import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
+import {
+  computeStudentAssignmentEvaluation,
+  getSubmissionDueStatus,
+  round2,
+} from '../../shared/grading.js';
 import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
 import { MediaPreview } from './MediaPreview';
+import { CommentBankPopover } from './CommentBankPopover';
 
 interface SubmissionGradingDrawerProps {
   team: Team;
   assignment: Assignment;
+  teamQueue?: Team[];
   initialSubmissionId?: string;
   appState: AppState;
   onClose: () => void;
+  onSwitchTeam?: (teamId: string) => void;
   onOpenFullMatrix: (assignmentId: string) => void;
+  onReturnTeamGrades: (assignmentId: string, teamId: string) => Promise<void>;
   onSaveBulkEvaluations: (
     assignmentId: string,
     records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
@@ -43,6 +53,8 @@ interface SubmissionGradingDrawerProps {
     content: string;
   }) => Promise<void>;
   onDeleteAdminComment: (commentId: string) => Promise<void>;
+  onAddCommentBank: (payload: { label: string; text: string }) => Promise<void>;
+  onDeleteCommentBank: (id: string) => Promise<void>;
 }
 
 /**
@@ -53,13 +65,18 @@ interface SubmissionGradingDrawerProps {
 export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = ({
   team,
   assignment,
+  teamQueue = [],
   initialSubmissionId,
   appState,
   onClose,
+  onSwitchTeam,
   onOpenFullMatrix,
+  onReturnTeamGrades,
   onSaveBulkEvaluations,
   onPostAdminComment,
   onDeleteAdminComment,
+  onAddCommentBank,
+  onDeleteCommentBank,
 }) => {
   const cls = appState.classes.find((c) => c.id === team.classId);
   const members = appState.users.filter((u) => u.role === 'student' && u.teamId === team.id);
@@ -83,6 +100,25 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
   );
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [returning, setReturning] = useState(false);
+
+  const teamQueueIndex = teamQueue.findIndex((t) => t.id === team.id);
+  const prevTeam = teamQueueIndex > 0 ? teamQueue[teamQueueIndex - 1] : null;
+  const nextTeam =
+    teamQueueIndex >= 0 && teamQueueIndex < teamQueue.length - 1
+      ? teamQueue[teamQueueIndex + 1]
+      : null;
+  const hasScoredMarks = (scores?: Record<string, InstantScoreEntry>) =>
+    Object.values(scores || {}).some(
+      (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
+    );
+
+  const teamDueStatus = getSubmissionDueStatus(assignment, approvedSubs);
+  const gradedTeamEvals = appState.evaluations.filter(
+    (e) => e.assignmentId === assignment.id && e.teamId === team.id && hasScoredMarks(e.scores)
+  );
+  const hasGradedTeamEvals = gradedTeamEvals.length > 0;
+  const hasDraftEvals = gradedTeamEvals.some((e) => e.returned === false);
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -139,6 +175,17 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
     }, 0)
   );
   const teamMax = members.length * 100;
+  const hasAnyVisibleMarks =
+    hasGradedTeamEvals || members.some((m) => hasScoredMarks(getStudentEffectiveScores(m.id)));
+  const hasUnreturnedNewLocalMarks = members.some((m) => {
+    const existing = appState.evaluations.find(
+      (e) => e.assignmentId === assignment.id && e.studentId === m.id
+    );
+    const localHasMarks = hasScoredMarks(getStudentEffectiveScores(m.id));
+    return localHasMarks && (!existing || !hasScoredMarks(existing.scores) || existing.returned === false);
+  });
+  const canReturnGrades = hasDraftEvals || hasUnreturnedNewLocalMarks;
+  const showReturnedBadge = hasAnyVisibleMarks && !canReturnGrades;
 
   const rowIndexByStudentId = new Map<string, number>();
   members.forEach((m, idx) => rowIndexByStudentId.set(m.id, idx));
@@ -228,6 +275,45 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Next / Previous Team Pager */}
+            {onSwitchTeam && teamQueue.length > 1 && (
+              <div className="inline-flex items-center border border-slate-300 rounded-md overflow-hidden bg-white">
+                <button
+                  type="button"
+                  disabled={!prevTeam}
+                  onClick={() => {
+                    if (!prevTeam) return;
+                    void (async () => {
+                      await flushIfDirty();
+                      onSwitchTeam(prevTeam.id);
+                    })();
+                  }}
+                  className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 border-r border-slate-200"
+                  title={prevTeam ? `Previous: ${prevTeam.name}` : 'First team'}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-2 text-[11px] font-mono text-slate-600">
+                  {teamQueueIndex + 1}/{teamQueue.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!nextTeam}
+                  onClick={() => {
+                    if (!nextTeam) return;
+                    void (async () => {
+                      await flushIfDirty();
+                      onSwitchTeam(nextTeam.id);
+                    })();
+                  }}
+                  className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 border-l border-slate-200"
+                  title={nextTeam ? `Next: ${nextTeam.name}` : 'Last team'}
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {/* Live Auto-Save Indicator */}
             <div
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border ${
@@ -278,6 +364,45 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
             >
               <Save className="w-3.5 h-3.5" />
               <span>{saving ? 'Saving...' : 'Save'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={returning || saving || members.length === 0 || !canReturnGrades}
+              onClick={() => {
+                void (async () => {
+                  setReturning(true);
+                  try {
+                    await flushIfDirty();
+                    await onReturnTeamGrades(assignment.id, team.id);
+                  } finally {
+                    setReturning(false);
+                  }
+                })();
+              }}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                canReturnGrades
+                  ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  : showReturnedBadge
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+              }`}
+              title={
+                showReturnedBadge
+                  ? 'All graded marks for this team have been returned'
+                  : !hasAnyVisibleMarks
+                  ? 'Enter at least one mark before returning grades'
+                  : 'Release draft marks so graded students in this team can see their scores'
+              }
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {returning
+                  ? 'Returning...'
+                  : showReturnedBadge
+                  ? 'Returned ✓'
+                  : 'Return Grades'}
+              </span>
             </button>
 
             <button
@@ -370,6 +495,15 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                       Team Approved ({activeSub.approvalSummary?.approvedCount ?? 1}/
                       {activeSub.approvalSummary?.requiredCount ?? 1})
                     </span>
+                    {teamDueStatus === 'turned_in_late' ? (
+                      <span className="px-2 py-0.5 text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                        Turned In Late
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 rounded">
+                        On Time
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
                     <span>Uploaded by {activeSubmitter?.name || 'Team Member'}</span>
@@ -588,6 +722,12 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                   }}
                   placeholder="Write official evaluator feedback..."
                   className="flex-1 px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <CommentBankPopover
+                  items={appState.commentBank || []}
+                  onSelect={(txt) => setCommentText((cur) => (cur ? `${cur} ${txt}` : txt))}
+                  onAdd={onAddCommentBank}
+                  onDelete={onDeleteCommentBank}
                 />
                 <button
                   type="button"

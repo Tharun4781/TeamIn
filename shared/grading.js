@@ -140,7 +140,13 @@ export function computeTeamAssignmentEvaluation(team, members, assignment, evalu
  * Computes cumulative team totals across all assignments belonging to its class.
  */
 export function computeTeamCumulativeSummary(team, members, assignments, evaluations) {
-  const classAssignments = (assignments || []).filter((a) => a.classId === team.classId);
+  const classAssignments = (assignments || []).filter(
+    (a) =>
+      a.classId === team.classId &&
+      a.itemType !== 'material' &&
+      Array.isArray(a.instants) &&
+      a.instants.length > 0
+  );
   let cumulativeTotal = 0;
   let cumulativeMax = 0;
   let fullyCompletedAssignments = 0;
@@ -231,4 +237,78 @@ export function computeSubmissionApprovalState(submission, teamMembers) {
     status: rejectedIds.length > 0 ? 'rejected' : isFullyApproved ? 'approved' : 'pending_approval',
     isFullyApproved,
   };
+}
+
+/**
+ * Generates a readable 6-character uppercase alphanumeric class join code.
+ */
+export function generateJoinCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+/**
+ * Determines whether a classwork item is currently visible to students.
+ */
+export function isAssignmentVisibleToStudent(assignment, nowMs = Date.now()) {
+  if (!assignment) return false;
+  const status = assignment.status || 'published';
+  if (status === 'published') return true;
+  if (status === 'draft') return false;
+  if (status === 'scheduled') {
+    if (!assignment.scheduledFor) return false;
+    const target = new Date(assignment.scheduledFor).getTime();
+    return Number.isFinite(target) && nowMs >= target;
+  }
+  return true;
+}
+
+/**
+ * Computes the due date/time epoch timestamp (ms) for an assignment, defaulting dueTime to 23:59.
+ */
+export function computeAssignmentDueDateTime(assignment) {
+  if (!assignment?.dueDate) return null;
+  const timePart = assignment.dueTime && /^\d{2}:\d{2}$/.test(assignment.dueTime)
+    ? assignment.dueTime
+    : '23:59';
+  const parsed = new Date(`${assignment.dueDate}T${timePart}:00`);
+  return Number.isFinite(parsed.getTime()) ? parsed.getTime() : null;
+}
+
+/**
+ * Returns true if student submissions are currently blocked for this assignment.
+ */
+export function isSubmissionLocked(assignment, nowMs = Date.now()) {
+  if (!assignment) return true;
+  if (assignment.acceptingSubmissions === false) return true;
+  if (assignment.lockAfterDue) {
+    const dueMs = computeAssignmentDueDateTime(assignment);
+    if (dueMs !== null && nowMs > dueMs) return true;
+  }
+  return false;
+}
+
+/**
+ * Computes Classroom-style submission status for a team/student against the assignment due time.
+ */
+export function getSubmissionDueStatus(assignment, submissions, nowMs = Date.now()) {
+  const safeSubs = Array.isArray(submissions) ? submissions : [];
+  const dueMs = computeAssignmentDueDateTime(assignment);
+
+  if (safeSubs.length > 0) {
+    const earliest = [...safeSubs].sort(
+      (a, b) => new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime()
+    )[0];
+    const subMs = new Date(earliest.submittedAt).getTime();
+    const isLate = Boolean(earliest.isLate || (dueMs !== null && Number.isFinite(subMs) && subMs > dueMs));
+    return isLate ? 'turned_in_late' : 'turned_in_on_time';
+  }
+
+  if (assignment?.acceptingSubmissions === false) return 'closed';
+  if (dueMs !== null && nowMs > dueMs) return 'missing';
+  return 'assigned';
 }

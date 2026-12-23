@@ -5,6 +5,8 @@ export interface Classroom {
   name: string;
   code: string;
   semester: string;
+  joinCode?: string;
+  archived?: boolean;
   createdAt: string;
 }
 
@@ -38,15 +40,73 @@ export interface MarkingInstant {
   order: number;
 }
 
+export type ClassworkItemType = 'assignment' | 'material' | 'question';
+export type AssignmentPublishStatus = 'published' | 'draft' | 'scheduled';
+
 export interface Assignment {
   id: string;
   classId: string;
   title: string;
   description: string;
+  topic?: string;
+  itemType?: ClassworkItemType;
+  status?: AssignmentPublishStatus;
+  scheduledFor?: string;
   dueDate: string;
+  dueTime?: string;
   allowMediaSubmission: boolean;
+  acceptingSubmissions?: boolean;
+  lockAfterDue?: boolean;
+  attachments?: SubmissionAttachment[];
+  questionPrompt?: string;
+  questionType?: 'short_answer' | 'mcq';
+  questionOptions?: string[];
   instants: MarkingInstant[];
   createdBy: string;
+  createdAt: string;
+}
+
+export interface Announcement {
+  id: string;
+  classId: string;
+  title?: string;
+  content: string;
+  pinned?: boolean;
+  attachments: SubmissionAttachment[];
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface QuestionResponse {
+  id: string;
+  assignmentId: string;
+  classId: string;
+  studentId: string;
+  answerText: string;
+  selectedOption?: string;
+  submittedAt: string;
+}
+
+export interface CommentBankItem {
+  id: string;
+  label: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  recipientRole: 'teacher' | 'student';
+  recipientId?: string;
+  classId?: string;
+  teamId?: string;
+  assignmentId?: string;
+  title: string;
+  message: string;
+  type: 'submission' | 'announcement' | 'assignment' | 'grade_returned' | 'team_consent' | 'question';
+  readBy: string[];
   createdAt: string;
 }
 
@@ -78,6 +138,7 @@ export interface Submission {
   attachments: SubmissionAttachment[];
   contributorIds: string[];
   submittedAt: string;
+  isLate?: boolean;
   approvalRequired?: boolean;
   approvedBy?: string[];
   rejectedBy?: string[];
@@ -102,6 +163,8 @@ export interface EvaluationRecord {
   studentId: string;
   scores: Record<string, InstantScoreEntry>;
   adminRemark?: string;
+  returned?: boolean;
+  returnedAt?: string | null;
   updatedAt: string;
 }
 
@@ -121,6 +184,10 @@ export interface AppState {
   users: User[];
   teams: Team[];
   assignments: Assignment[];
+  announcements: Announcement[];
+  questionResponses: QuestionResponse[];
+  commentBank: CommentBankItem[];
+  notifications: AppNotification[];
   submissions: Submission[];
   evaluations: EvaluationRecord[];
   adminComments: AdminComment[];

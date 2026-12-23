@@ -316,7 +316,10 @@ function buildFullAppContextForAi(db, requester) {
   for (const c of db.classes) {
     const cTeams = db.teams.filter((t) => t.classId === c.id);
     const cStudents = allStudents.filter((s) => s.classId === c.id);
-    lines.push(`- ${c.name} [Code: ${c.code}, Term: ${c.semester}]: ${cTeams.length} Teams, ${cStudents.length} Students`);
+    const cAnns = (db.announcements || []).filter((a) => a.classId === c.id).length;
+    lines.push(
+      `- ${c.name} [Code: ${c.code}, JoinCode: ${c.joinCode || 'N/A'}, Term: ${c.semester}${c.archived ? ', ARCHIVED' : ''}]: ${cTeams.length} Teams, ${cStudents.length} Students, ${cAnns} Announcements`
+    );
   }
 
   lines.push('');
@@ -344,8 +347,18 @@ function buildFullAppContextForAi(db, requester) {
   for (const a of db.assignments) {
     const cls = classMap.get(a.classId);
     const instDesc = (a.instants || []).map((i) => `${i.name}(${i.maxMarks}m, ${i.weightage}%)`).join(', ');
-    lines.push(`=== Assignment: "${a.title}" | Class: ${cls?.name || a.classId} | Due: ${a.dueDate || 'N/A'} ===`);
-    lines.push(`Instants: ${instDesc}`);
+    lines.push(
+      `=== ${a.itemType || 'assignment'}: "${a.title}" | Class: ${cls?.name || a.classId} | Topic: ${a.topic || 'General'} | Status: ${a.status || 'published'} | Due: ${a.dueDate || 'N/A'}${a.dueTime ? ` ${a.dueTime}` : ''}${a.acceptingSubmissions === false ? ' [LOCKED]' : ''} ===`
+    );
+    if (a.itemType === 'material') {
+      lines.push(`  (Ungraded reference material, ${(a.attachments || []).length} attachment(s))`);
+      continue;
+    }
+    if (a.itemType === 'question') {
+      const qCount = (db.questionResponses || []).filter((q) => q.assignmentId === a.id).length;
+      lines.push(`  (Check-in Question: ${qCount} student response(s))`);
+    }
+    if (instDesc) lines.push(`Instants: ${instDesc}`);
 
     const classTeams = db.teams.filter((t) => t.classId === a.classId);
     for (const t of classTeams) {

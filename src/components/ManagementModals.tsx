@@ -8,15 +8,24 @@ import {
   computeTeamCumulativeSummary,
 } from '../../shared/grading.js';
 
-// 1. Class Creation / Edit Modal
+// 1. Class Creation / Edit Modal (Join Code & Archive Support)
 export const ClassModal: React.FC<{
   classToEdit: Classroom | null;
-  onSave: (payload: { id?: string; name: string; code: string; semester: string }) => Promise<void>;
+  onSave: (payload: {
+    id?: string;
+    name: string;
+    code: string;
+    semester: string;
+    archived?: boolean;
+    regenerateJoinCode?: boolean;
+  }) => Promise<void>;
   onClose: () => void;
 }> = ({ classToEdit, onSave, onClose }) => {
   const [name, setName] = useState(classToEdit?.name || '');
   const [code, setCode] = useState(classToEdit?.code || '');
   const [semester, setSemester] = useState(classToEdit?.semester || 'Academic Year 2026');
+  const [archived, setArchived] = useState(Boolean(classToEdit?.archived));
+  const [regenerateJoinCode, setRegenerateJoinCode] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -29,6 +38,8 @@ export const ClassModal: React.FC<{
         name: name.trim(),
         code: code.trim() || name.trim(),
         semester: semester.trim(),
+        archived: classToEdit ? archived : undefined,
+        regenerateJoinCode: classToEdit ? regenerateJoinCode : undefined,
       });
       onClose();
     } finally {
@@ -41,7 +52,7 @@ export const ClassModal: React.FC<{
       <div className="bg-white border border-slate-200 rounded-lg shadow-xl w-full max-w-md">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-900">
-            {classToEdit ? 'Edit Class' : 'Create New Class'}
+            {classToEdit ? 'Edit Class Settings' : 'Create New Class'}
           </h2>
           <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700">
             <X className="w-4 h-4" />
@@ -78,6 +89,36 @@ export const ClassModal: React.FC<{
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
+
+          {classToEdit && (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-600 font-medium">Student Join Code</span>
+                <span className="font-mono font-bold text-slate-900 tracking-wider bg-white border border-slate-300 px-2 py-0.5 rounded">
+                  {classToEdit.joinCode || 'AUTO'}
+                </span>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={regenerateJoinCode}
+                  onChange={(e) => setRegenerateJoinCode(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Generate a new join code on save</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={archived}
+                  onChange={(e) => setArchived(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Archive this class (hides join code &amp; moves to Archived)</span>
+              </label>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
             <button
               type="button"

@@ -4,6 +4,8 @@ import { loadDbFromGDrive, saveDbToGDrive } from './gdrive.js';
 import {
   computeSubmissionApprovalState,
   computeTeamAssignmentEvaluation,
+  generateJoinCode,
+  isAssignmentVisibleToStudent,
 } from '../shared/grading.js';
 
 // Load local .env / import.env variables cleanly if not already present in process.env
@@ -186,12 +188,60 @@ export const ECE_C_ROLL_TEAM_MAP = new Map(
   ECE_C_TEAMS_CONFIG.flatMap((t) => t.memberRolls.map((roll) => [roll, t.id]))
 );
 
+const DEFAULT_COMMENT_BANK = [
+  {
+    id: 'cb-good-proto',
+    label: 'Strong Prototype',
+    text: 'Well-engineered working prototype with clear problem alignment. Good demonstration of core concept.',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'cb-slides-clarity',
+    label: 'Refine Slides',
+    text: 'Please tighten the slide deck structure and add measurable impact metrics for the next review.',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'cb-explain-approach',
+    label: 'Clarify Approach',
+    text: 'Explain your technical methodology, trade-offs, and block diagram in greater detail during presentation.',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'cb-excellent-team',
+    label: 'Excellent Teamwork',
+    text: 'Strong collaborative execution across all team members with clear individual ownership.',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  },
+];
+
+export function pushNotification(db, notif) {
+  const entry = {
+    id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    recipientRole: notif.recipientRole === 'teacher' ? 'teacher' : 'student',
+    recipientId: notif.recipientId ? String(notif.recipientId) : undefined,
+    classId: notif.classId ? String(notif.classId) : undefined,
+    teamId: notif.teamId ? String(notif.teamId) : undefined,
+    assignmentId: notif.assignmentId ? String(notif.assignmentId) : undefined,
+    title: String(notif.title || 'Update').trim(),
+    message: String(notif.message || '').trim(),
+    type: notif.type || 'assignment',
+    readBy: [],
+    createdAt: new Date().toISOString(),
+  };
+  const current = Array.isArray(db.notifications) ? db.notifications : [];
+  db.notifications = [entry, ...current].slice(0, 150);
+  return entry;
+}
+
 export function createInitialDatabase() {
   const defaultClass = {
     id: DEFAULT_CLASS_ID,
     name: 'ECE - Section C',
     code: 'ECE-C',
     semester: 'Academic Year 2026',
+    joinCode: 'ECEC26',
+    archived: false,
     createdAt: '2026-11-01',
   };
 
@@ -235,6 +285,10 @@ export function createInitialDatabase() {
     users: [superAdmin, ...students],
     teams: initialTeams,
     assignments: [],
+    announcements: [],
+    questionResponses: [],
+    commentBank: DEFAULT_COMMENT_BANK,
+    notifications: [],
     submissions: [],
     evaluations: [],
     adminComments: [],
@@ -283,17 +337,31 @@ export function normalizeDatabase(raw) {
   const initial = createInitialDatabase();
   const safe = raw && typeof raw === 'object' ? raw : {};
 
-  // Classes
+  // Classes (guarantee stable unique joinCode + archived default)
   const classMap = new Map();
-  initial.classes.forEach((c) => classMap.set(c.id, c));
+  const usedJoinCodes = new Set();
+  initial.classes.forEach((c) => {
+    classMap.set(c.id, c);
+    if (c.joinCode) usedJoinCodes.add(c.joinCode.toUpperCase());
+  });
   if (Array.isArray(safe.classes)) {
     safe.classes.forEach((c) => {
       if (c && c.id && c.name) {
+        const existingDefault = classMap.get(c.id);
+        let joinCode = String(c.joinCode || existingDefault?.joinCode || '').trim().toUpperCase();
+        if (!joinCode || (usedJoinCodes.has(joinCode) && existingDefault?.joinCode !== joinCode)) {
+          do {
+            joinCode = generateJoinCode();
+          } while (usedJoinCodes.has(joinCode));
+        }
+        usedJoinCodes.add(joinCode);
         classMap.set(c.id, {
           id: String(c.id),
           name: String(c.name).trim(),
           code: String(c.code || c.name).trim(),
           semester: String(c.semester || 'Academic Year 2026').trim(),
+          joinCode,
+          archived: Boolean(c.archived),
           createdAt: c.createdAt || new Date().toISOString(),
         });
       }
@@ -315,15 +383,28 @@ export function normalizeDatabase(raw) {
   // Users
   const users = normalizeUsersWithBaseline(safe.users, teams);
 
-  // Assignments
+  // Assignments / Classwork (supports Assignment, Study Material, Question, Topics, Draft/Schedule)
   const assignments = Array.isArray(safe.assignments)
     ? safe.assignments.map((a) => ({
         id: String(a.id),
         classId: classMap.has(a.classId) ? a.classId : DEFAULT_CLASS_ID,
         title: String(a.title || 'Untitled Assignment').trim(),
         description: String(a.description || '').trim(),
+        topic: String(a.topic || '').trim(),
+        itemType: ['assignment', 'material', 'question'].includes(a.itemType) ? a.itemType : 'assignment',
+        status: ['published', 'draft', 'scheduled'].includes(a.status) ? a.status : 'published',
+        scheduledFor: a.scheduledFor ? String(a.scheduledFor) : '',
         dueDate: String(a.dueDate || ''),
+        dueTime: String(a.dueTime || ''),
         allowMediaSubmission: a.allowMediaSubmission !== false,
+        acceptingSubmissions: a.acceptingSubmissions !== false,
+        lockAfterDue: Boolean(a.lockAfterDue),
+        attachments: Array.isArray(a.attachments) ? a.attachments : [],
+        questionPrompt: String(a.questionPrompt || '').trim(),
+        questionType: a.questionType === 'mcq' ? 'mcq' : 'short_answer',
+        questionOptions: Array.isArray(a.questionOptions)
+          ? a.questionOptions.map((o) => String(o).trim()).filter(Boolean)
+          : [],
         instants: Array.isArray(a.instants)
           ? a.instants.map((inst, idx) => ({
               id: String(inst.id || `inst-${idx + 1}`),
@@ -337,6 +418,18 @@ export function normalizeDatabase(raw) {
         createdAt: a.createdAt || new Date().toISOString(),
       }))
     : [];
+
+  // Announcements (Admin-only stream posts)
+  const announcements = Array.isArray(safe.announcements) ? safe.announcements : [];
+
+  // Question check-in responses (private student answers)
+  const questionResponses = Array.isArray(safe.questionResponses) ? safe.questionResponses : [];
+
+  // Reusable feedback bank for teachers
+  const commentBank = Array.isArray(safe.commentBank) ? safe.commentBank : DEFAULT_COMMENT_BANK;
+
+  // Persistent notification history
+  const notifications = Array.isArray(safe.notifications) ? safe.notifications.slice(0, 150) : [];
 
   // Submissions
   const submissions = Array.isArray(safe.submissions) ? safe.submissions : [];
@@ -356,6 +449,10 @@ export function normalizeDatabase(raw) {
     users,
     teams,
     assignments,
+    announcements,
+    questionResponses,
+    commentBank,
+    notifications,
     submissions,
     evaluations,
     adminComments,
@@ -428,8 +525,15 @@ export function sanitizeDbForUser(db, requesterId) {
   }
 
   if (requester.role === 'teacher') {
+    const teacherNotifications = (db.notifications || []).filter(
+      (n) => n.recipientRole === 'teacher'
+    );
     return {
       ...db,
+      announcements: db.announcements || [],
+      questionResponses: db.questionResponses || [],
+      commentBank: db.commentBank || [],
+      notifications: teacherNotifications,
       submissions: db.submissions.map((s) => enrichSubmissionWithApproval(s, db.users, true)),
     };
   }
@@ -464,8 +568,27 @@ export function sanitizeDbForUser(db, requesterId) {
       };
     });
 
-  const visibleAssignments = db.assignments.filter((a) => a.classId === studentClassId);
+  const nowMs = Date.now();
+  const visibleAssignments = db.assignments.filter(
+    (a) => a.classId === studentClassId && isAssignmentVisibleToStudent(a, nowMs)
+  );
   const visibleAssignmentIds = new Set(visibleAssignments.map((a) => a.id));
+
+  const visibleAnnouncements = (db.announcements || []).filter(
+    (ann) => ann.classId === studentClassId
+  );
+
+  const visibleQuestionResponses = (db.questionResponses || []).filter(
+    (qr) => qr.studentId === requester.id && visibleAssignmentIds.has(qr.assignmentId)
+  );
+
+  const visibleNotifications = (db.notifications || []).filter(
+    (n) =>
+      n.recipientRole === 'student' &&
+      ((n.recipientId && n.recipientId === requester.id) ||
+        (!n.recipientId && n.teamId && studentTeamId && n.teamId === studentTeamId) ||
+        (!n.recipientId && !n.teamId && (!n.classId || n.classId === studentClassId)))
+  );
 
   const visibleSubmissions = db.submissions
     .filter(
@@ -476,15 +599,16 @@ export function sanitizeDbForUser(db, requesterId) {
     .map((s) => enrichSubmissionWithApproval(s, db.users, false));
   const visibleSubIds = new Set(visibleSubmissions.map((s) => s.id));
 
-  // Students only see their OWN individual evaluation scores + safe own-team assignment sum totals
-  const visibleEvaluations = db.evaluations.filter((e) => e.studentId === requester.id);
+  // Students only see RETURNED evaluations (draft marks stay private until faculty clicks Return Grades)
+  const returnedEvaluations = db.evaluations.filter((e) => e.returned !== false);
+  const visibleEvaluations = returnedEvaluations.filter((e) => e.studentId === requester.id);
   const teamTotals = {};
   if (studentTeamId) {
     const teamObj = db.teams.find((t) => t.id === studentTeamId);
     const members = db.users.filter((u) => u.role === 'student' && u.teamId === studentTeamId);
     if (teamObj) {
       for (const a of visibleAssignments) {
-        const res = computeTeamAssignmentEvaluation(teamObj, members, a, db.evaluations);
+        const res = computeTeamAssignmentEvaluation(teamObj, members, a, returnedEvaluations);
         teamTotals[a.id] = {
           teamTotal: res.teamTotal,
           maxPossibleTeamScore: res.maxPossibleTeamScore,
@@ -508,6 +632,10 @@ export function sanitizeDbForUser(db, requesterId) {
     users: visibleUsers,
     teams: visibleTeams,
     assignments: visibleAssignments,
+    announcements: visibleAnnouncements,
+    questionResponses: visibleQuestionResponses,
+    commentBank: [],
+    notifications: visibleNotifications,
     submissions: visibleSubmissions,
     evaluations: visibleEvaluations,
     adminComments: visibleComments,
