@@ -124,6 +124,7 @@ export const TeamModal: React.FC<{
     teamToEdit ? students.filter((s) => s.teamId === teamToEdit.id).map((s) => s.id) : []
   );
   const [query, setQuery] = useState('');
+  const [classScopeOnly, setClassScopeOnly] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const toggleStudent = (id: string) => {
@@ -132,7 +133,12 @@ export const TeamModal: React.FC<{
     );
   };
 
+  const classMap = new Map(classes.map((c) => [c.id, c]));
+
   const filteredStudents = students.filter((s) => {
+    if (classScopeOnly && !selectedIds.includes(s.id) && s.classId && s.classId !== classId) {
+      return false;
+    }
     const matchesSearch =
       !query ||
       s.name.toLowerCase().includes(query.toLowerCase()) ||
@@ -211,10 +217,21 @@ export const TeamModal: React.FC<{
           </div>
 
           <div className="border border-slate-200 rounded-md overflow-hidden">
-            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-700">
-                Assign Members ({selectedIds.length} selected)
-              </span>
+            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-slate-700">
+                  Assign Members ({selectedIds.length} selected)
+                </span>
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={classScopeOnly}
+                    onChange={(e) => setClassScopeOnly(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900"
+                  />
+                  <span>Same class only</span>
+                </label>
+              </div>
               <div className="relative w-48">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -229,6 +246,7 @@ export const TeamModal: React.FC<{
             <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
               {filteredStudents.map((s) => {
                 const checked = selectedIds.includes(s.id);
+                const sCls = s.classId ? classMap.get(s.classId) : null;
                 return (
                   <label
                     key={s.id}
@@ -245,6 +263,11 @@ export const TeamModal: React.FC<{
                       />
                       <span className="font-mono text-slate-500">{s.roll || s.username}</span>
                       <span className="text-slate-800 truncate">{s.name}</span>
+                      {sCls && sCls.id !== classId && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded shrink-0">
+                          {sCls.code}
+                        </span>
+                      )}
                     </div>
                     {s.teamId && s.teamId !== teamToEdit?.id && (
                       <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
@@ -291,7 +314,7 @@ export const UserModal: React.FC<{
   const [role, setRole] = useState<'student' | 'teacher'>(userToEdit?.role || initialRole);
   const [name, setName] = useState(userToEdit?.name || '');
   const [username, setUsername] = useState(userToEdit?.username || '');
-  const [password, setPassword] = useState(userToEdit?.password || '');
+  const [password, setPassword] = useState('');
   const [classId, setClassId] = useState(userToEdit?.classId || classes[0]?.id || '');
   const [teamId, setTeamId] = useState(userToEdit?.teamId || '');
   const [saving, setSaving] = useState(false);
@@ -308,16 +331,19 @@ export const UserModal: React.FC<{
     }
     setSaving(true);
     try {
-      await onSave({
+      const payload: Record<string, any> = {
         id: userToEdit?.id,
         role,
         name: name.trim(),
         username: username.trim(),
         roll: role === 'student' ? username.trim() : undefined,
-        password: password.trim() || userToEdit?.password,
         classId: role === 'student' ? classId : null,
         teamId: role === 'student' ? teamId || null : null,
-      });
+      };
+      if (password.trim()) {
+        payload.password = password.trim();
+      }
+      await onSave(payload);
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Could not save user account.');
@@ -401,7 +427,13 @@ export const UserModal: React.FC<{
                 type="text"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={role === 'student' ? 'ddmmyyyy' : 'Passcode'}
+                placeholder={
+                  userToEdit
+                    ? 'Leave blank to keep existing'
+                    : role === 'student'
+                    ? 'ddmmyyyy'
+                    : 'Passcode'
+                }
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
                 required={!userToEdit}
               />
@@ -519,41 +551,57 @@ export const PdfExportModal: React.FC<{
       doc.text(`Assignment: ${assignment.title} (${cls?.name || ''})`, 14, 30);
 
       const classTeams = appState.teams.filter((t) => t.classId === assignment.classId);
-      let cursorY = 36;
+      let cursorY = 38;
 
-      for (const team of classTeams) {
-        const members = students.filter((s) => s.teamId === team.id);
-        const evalRes = computeTeamAssignmentEvaluation(team, members, assignment, appState.evaluations);
-        const headRow = [
-          'Roll No',
-          'Student Name',
-          ...assignment.instants.map((i) => `${i.name} (/${i.maxMarks}, ${i.weightage}%)`),
-          'Member (/100)',
-        ];
-        const bodyRows = evalRes.memberBreakdown.map((mb) => [
-          mb.student.roll || mb.student.username,
-          mb.student.name,
-          ...mb.breakdown.map((b) => (b.marks !== null ? `${b.marks} (${b.weightedScore}%)` : 'Pending')),
-          String(mb.weightedTotal),
-        ]);
-        bodyRows.push([
-          'TEAM TOTAL',
-          `${team.name} (Sum of Members)`,
-          ...assignment.instants.map(() => ''),
-          `${evalRes.teamTotal} / ${evalRes.maxPossibleTeamScore}`,
-        ]);
+      if (classTeams.length === 0) {
+        doc.setFontSize(9);
+        doc.text('No teams registered in this class yet.', 14, cursorY);
+      } else {
+        for (const team of classTeams) {
+          if (cursorY > 250) {
+            doc.addPage();
+            cursorY = 20;
+          }
+          const members = students.filter((s) => s.teamId === team.id);
+          const evalRes = computeTeamAssignmentEvaluation(team, members, assignment, appState.evaluations);
 
-        doc.autoTable({
-          startY: cursorY,
-          head: [headRow],
-          body: bodyRows,
-          styles: { fontSize: 8 },
-          headStyles: { fillColor: [30, 58, 138] },
-        });
-        cursorY = doc.lastAutoTable.finalY + 8;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.text(`${team.name}  —  Team Total: ${evalRes.teamTotal} / ${evalRes.maxPossibleTeamScore}`, 14, cursorY);
+          cursorY += 3;
+
+          const headRow = [
+            'Roll No',
+            'Student Name',
+            ...assignment.instants.map((i) => `${i.name} (/${i.maxMarks}, ${i.weightage}%)`),
+            'Member (/100)',
+          ];
+          const bodyRows = evalRes.memberBreakdown.map((mb) => [
+            mb.student.roll || mb.student.username,
+            mb.student.name,
+            ...mb.breakdown.map((b) => (b.marks !== null ? `${b.marks} (${b.weightedScore}%)` : 'Pending')),
+            String(mb.weightedTotal),
+          ]);
+          bodyRows.push([
+            'TEAM TOTAL',
+            `${team.name} (Sum of Members)`,
+            ...assignment.instants.map(() => ''),
+            `${evalRes.teamTotal} / ${evalRes.maxPossibleTeamScore}`,
+          ]);
+
+          doc.autoTable({
+            startY: cursorY,
+            head: [headRow],
+            body: bodyRows,
+            styles: { fontSize: 8 },
+            headStyles: { fillColor: [30, 58, 138] },
+          });
+          cursorY = (doc.lastAutoTable?.finalY || cursorY + 20) + 10;
+        }
       }
 
-      doc.save(`TeamIn_${assignment.title.replace(/\s+/g, '_')}_Rubric_Report.pdf`);
+      const safeTitle = assignment.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      doc.save(`TeamIn_${safeTitle}_Rubric_Report.pdf`);
     }
     onClose();
   };

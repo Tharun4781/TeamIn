@@ -315,6 +315,10 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            if (uploadProgress) {
+                              abortControllerRef.current?.abort();
+                              setUploadProgress(null);
+                            }
                             setActiveUploadAsgnId(isDrawerOpen ? null : asgn.id);
                             setStagedAttachments([]);
                             setSubTitle('');

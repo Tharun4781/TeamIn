@@ -227,6 +227,7 @@ export function createInitialDatabase() {
   }));
 
   return {
+    schemaVersion: 2,
     classes: [defaultClass],
     users: [superAdmin, ...students],
     teams: initialTeams,
@@ -347,6 +348,7 @@ export function normalizeDatabase(raw) {
     : [];
 
   return {
+    schemaVersion: 2,
     classes,
     users,
     teams,
@@ -439,7 +441,7 @@ export function sanitizeDbForUser(db, requesterId) {
   // Admin comments targeted at this student, their team, or their submissions
   const visibleComments = db.adminComments.filter(
     (c) =>
-      visibleAssignmentIds.has(c.assignmentId) &&
+      (visibleAssignmentIds.has(c.assignmentId) || c.assignmentId === 'general') &&
       ((c.targetType === 'student' && c.targetId === requester.id) ||
         (c.targetType === 'team' && studentTeamId && c.targetId === studentTeamId) ||
         (c.targetType === 'submission' && visibleSubIds.has(c.targetId)))
@@ -496,19 +498,22 @@ const cloudInitPromise = (async () => {
   try {
     const localDb = getDb();
     const remoteRaw = await loadDbFromGDrive();
-    if (remoteRaw) {
-      // Merge only if remote has richer/matching structure
-      inMemoryDb = normalizeDatabase({
-        classes: Array.isArray(remoteRaw.classes) ? remoteRaw.classes : localDb.classes,
-        users: Array.isArray(remoteRaw.users) ? remoteRaw.users : localDb.users,
-        teams: Array.isArray(remoteRaw.teams) ? remoteRaw.teams : localDb.teams,
-        assignments: Array.isArray(remoteRaw.assignments) ? remoteRaw.assignments : localDb.assignments,
-        submissions: Array.isArray(remoteRaw.submissions) ? remoteRaw.submissions : localDb.submissions,
-        evaluations: Array.isArray(remoteRaw.evaluations) ? remoteRaw.evaluations : localDb.evaluations,
-        adminComments: Array.isArray(remoteRaw.adminComments) ? remoteRaw.adminComments : localDb.adminComments,
-      });
-      writeDbFileLocally(inMemoryDb);
-      console.log('[TeamIn DB] Restored live database snapshot from Google Drive.');
+    // Only restore Drive backup if it belongs to schema v2 (classes & assignments) so legacy v1 snapshots never overwrite ECE-C 10 teams
+    const isRemoteV2 =
+      remoteRaw &&
+      Array.isArray(remoteRaw.classes) &&
+      remoteRaw.classes.length > 0 &&
+      (remoteRaw.schemaVersion >= 2 || Array.isArray(remoteRaw.assignments));
+
+    if (isRemoteV2) {
+      const localHasMoreData =
+        localDb.assignments.length > (remoteRaw.assignments?.length || 0) ||
+        localDb.evaluations.length > (remoteRaw.evaluations?.length || 0);
+      if (!localHasMoreData) {
+        inMemoryDb = normalizeDatabase(remoteRaw);
+        writeDbFileLocally(inMemoryDb);
+        console.log('[TeamIn DB] Restored live database snapshot from Google Drive.');
+      }
     }
   } catch (err) {
     console.warn('[TeamIn DB] Cloud restore skipped:', err?.message || err);

@@ -37,9 +37,13 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   onDeleteAdminComment,
 }) => {
   const team = appState.teams.find((t) => t.id === teamId);
+  const classAssignments = team
+    ? appState.assignments.filter((a) => a.classId === team.classId)
+    : [];
   const [commentText, setCommentText] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
   const [selectedCommentAsgnId, setSelectedCommentAsgnId] = useState(
-    appState.assignments[0]?.id || ''
+    classAssignments[0]?.id || ''
   );
 
   if (!team) {
@@ -59,7 +63,6 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
 
   const cls = appState.classes.find((c) => c.id === team.classId);
   const members = appState.users.filter((u) => u.role === 'student' && u.teamId === team.id);
-  const classAssignments = appState.assignments.filter((a) => a.classId === team.classId);
   const cumulative = computeTeamCumulativeSummary(team, members, classAssignments, appState.evaluations);
   const teamSubmissions = appState.submissions.filter((s) => s.teamId === team.id);
   const teamComments = appState.adminComments.filter(
@@ -68,15 +71,23 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
 
   const handleAddComment = async () => {
     const text = commentText.trim();
-    const asgnId = selectedCommentAsgnId || classAssignments[0]?.id || 'general';
-    if (!text) return;
-    await onPostAdminComment({
-      assignmentId: asgnId,
-      targetType: 'team',
-      targetId: team.id,
-      content: text,
-    });
-    setCommentText('');
+    const asgnId =
+      classAssignments.some((a) => a.id === selectedCommentAsgnId)
+        ? selectedCommentAsgnId
+        : classAssignments[0]?.id || 'general';
+    if (!text || postingComment) return;
+    setPostingComment(true);
+    try {
+      await onPostAdminComment({
+        assignmentId: asgnId,
+        targetType: 'team',
+        targetId: team.id,
+        content: text,
+      });
+      setCommentText('');
+    } finally {
+      setPostingComment(false);
+    }
   };
 
   return (

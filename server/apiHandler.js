@@ -23,19 +23,29 @@ import {
 function parseJsonBody(req) {
   return new Promise((resolve) => {
     let body = '';
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       body += chunk;
       if (body.length > 50 * 1024 * 1024) {
+        settled = true;
         req.destroy();
         resolve({});
       }
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
         resolve(JSON.parse(body || '{}'));
       } catch {
         resolve({});
       }
+    });
+    req.on('error', () => {
+      if (settled) return;
+      settled = true;
+      resolve({});
     });
   });
 }
@@ -272,16 +282,25 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
 
     if (Array.isArray(body.memberIds)) {
       const memberSet = new Set(body.memberIds.map(String));
+      const changedStudentIds = new Set();
       for (const user of db.users) {
         if (user.role !== 'student') continue;
         if (memberSet.has(user.id)) {
           user.teamId = existing.id;
           user.classId = existing.classId;
           user.section = clsName;
+          changedStudentIds.add(user.id);
         } else if (user.teamId === existing.id) {
           user.teamId = null;
+          changedStudentIds.add(user.id);
         }
       }
+      // Keep evaluation teamId synchronized when students change teams
+      db.evaluations = db.evaluations.map((ev) => {
+        if (!changedStudentIds.has(ev.studentId)) return ev;
+        const owner = db.users.find((u) => u.id === ev.studentId);
+        return owner ? { ...ev, teamId: owner.teamId || null } : ev;
+      });
     }
 
     await saveDb(db);
@@ -352,8 +371,20 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       return true;
     }
     if (body.name) target.name = String(body.name).trim();
-    if (body.username) target.username = String(body.username).trim();
-    if (body.roll !== undefined) target.roll = String(body.roll).trim() || target.roll;
+    if (body.username) {
+      const nextUsername = String(body.username).trim();
+      const collision = db.users.some(
+        (u) => u.id !== target.id && u.username.toLowerCase() === nextUsername.toLowerCase()
+      );
+      if (collision) {
+        sendJson(res, 400, { error: 'Username or Roll Number already belongs to another account.' });
+        return true;
+      }
+      target.username = nextUsername;
+    }
+    if (body.roll !== undefined && target.role === 'student') {
+      target.roll = String(body.roll).trim() || target.roll;
+    }
     if (body.classId !== undefined && target.role === 'student') {
       target.classId = body.classId || DEFAULT_CLASS_ID;
       target.section = db.classes.find((c) => c.id === target.classId)?.name || target.section;
@@ -367,9 +398,14 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
           target.section = db.classes.find((c) => c.id === team.classId)?.name || target.section;
         }
       }
+      db.evaluations = db.evaluations.map((ev) =>
+        ev.studentId === target.id ? { ...ev, teamId: target.teamId } : ev
+      );
     }
     if (body.bio !== undefined) target.bio = String(body.bio).trim();
-    if (body.password) target.password = String(body.password).trim();
+    if (body.password && String(body.password).trim()) {
+      target.password = String(body.password).trim();
+    }
 
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'users' });
@@ -462,6 +498,19 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
         return true;
       }
       existing.instants = instants;
+      const validInstantIds = new Set(instants.map((i) => i.id));
+      db.evaluations = db.evaluations.map((ev) => {
+        if (ev.assignmentId !== existing.id) return ev;
+        const cleanedScores = {};
+        for (const [k, v] of Object.entries(ev.scores || {})) {
+          if (validInstantIds.has(k)) cleanedScores[k] = v;
+        }
+        return {
+          ...ev,
+          classId: existing.classId,
+          scores: cleanedScores,
+        };
+      });
     }
 
     await saveDb(db);

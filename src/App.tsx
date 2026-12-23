@@ -245,13 +245,19 @@ export function App() {
 
   const handleDeleteAssignment = async (asgn: Assignment) => {
     if (!currentUser || !confirm(`Delete "${asgn.title}" and all its evaluation records?`)) return;
-    const res = await fetch(
-      `/api/assignments/${encodeURIComponent(asgn.id)}?requesterId=${encodeURIComponent(currentUser.id)}`,
-      { method: 'DELETE' }
-    );
-    if (res.ok) {
+    try {
+      const res = await fetch(
+        `/api/assignments/${encodeURIComponent(asgn.id)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete assignment.');
+      }
       await fetchScopedState(currentUser.id);
       showToast('Assignment Deleted', `${asgn.title} removed.`);
+    } catch (err: any) {
+      showToast('Error', err?.message || 'Could not delete assignment.', 'error');
     }
   };
 
@@ -270,13 +276,19 @@ export function App() {
 
   const handleDeleteSubmission = async (subId: string) => {
     if (!currentUser) return;
-    const res = await fetch(
-      `/api/submissions/${encodeURIComponent(subId)}?requesterId=${encodeURIComponent(currentUser.id)}`,
-      { method: 'DELETE' }
-    );
-    if (res.ok) {
+    try {
+      const res = await fetch(
+        `/api/submissions/${encodeURIComponent(subId)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete submission.');
+      }
       await fetchScopedState(currentUser.id);
       showToast('Submission Removed', 'Deliverable deleted.');
+    } catch (err: any) {
+      showToast('Error', err?.message || 'Could not remove submission.', 'error');
     }
   };
 
@@ -294,21 +306,28 @@ export function App() {
     targetId: string;
     content: string;
   }) => {
-    await apiPost('/api/admin-comments', {
-      ...payload,
-      authorId: currentUser?.id,
-    });
-    showToast('Remark Posted', 'Official faculty comment added.');
+    try {
+      await apiPost('/api/admin-comments', {
+        ...payload,
+        authorId: currentUser?.id,
+      });
+      showToast('Remark Posted', 'Official faculty comment added.');
+    } catch (err: any) {
+      showToast('Error', err?.message || 'Could not post comment.', 'error');
+    }
   };
 
   const handleDeleteAdminComment = async (commentId: string) => {
     if (!currentUser) return;
-    const res = await fetch(
-      `/api/admin-comments/${encodeURIComponent(commentId)}?requesterId=${encodeURIComponent(currentUser.id)}`,
-      { method: 'DELETE' }
-    );
-    if (res.ok) {
+    try {
+      const res = await fetch(
+        `/api/admin-comments/${encodeURIComponent(commentId)}?requesterId=${encodeURIComponent(currentUser.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error('Failed to delete comment.');
       await fetchScopedState(currentUser.id);
+    } catch (err: any) {
+      showToast('Error', err?.message || 'Could not delete comment.', 'error');
     }
   };
 
@@ -574,6 +593,7 @@ export function App() {
         ) : teacherView === 'evaluate' && activeEvaluateAssignment ? (
           /* TEACHER: MULTI-INSTANT ASSIGNMENT MATRIX GRADER */
           <MatrixEvaluationView
+            key={activeEvaluateAssignment.id}
             assignment={activeEvaluateAssignment}
             appState={appState}
             currentUser={currentUser}
@@ -589,6 +609,7 @@ export function App() {
         ) : teacherView === 'team-profile' && selectedTeamId ? (
           /* TEACHER-ONLY TEAM PROFILE */
           <TeamProfileView
+            key={selectedTeamId}
             teamId={selectedTeamId}
             appState={appState}
             onBack={() => setTeacherView('overview')}
@@ -1177,9 +1198,15 @@ export function App() {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className="bg-white border border-slate-200 rounded-md shadow-lg px-4 py-3 flex items-start gap-2.5 text-xs"
+            className={`bg-white border rounded-md shadow-lg px-4 py-3 flex items-start gap-2.5 text-xs ${
+              t.type === 'error' ? 'border-rose-200' : 'border-slate-200'
+            }`}
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            {t.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            )}
             <div>
               <div className="font-semibold text-slate-900">{t.title}</div>
               <div className="text-slate-600">{t.message}</div>

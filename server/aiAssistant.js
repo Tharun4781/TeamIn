@@ -58,6 +58,7 @@ export function getAiConfigStatus() {
 }
 
 export function saveAiConfig({ apiKey, provider }) {
+  cachedGroqModels = { apiKey: '', fetchedAt: 0, models: [] };
   const cleanKey = String(apiKey || '').trim();
   const dir = path.dirname(AI_CONFIG_FILE);
   if (!fs.existsSync(dir)) {
@@ -653,10 +654,21 @@ function runDeterministicAnalyzer(db, requester, query, history) {
   }
 
   const matchedStudent = findMatchingStudent(query, db.users);
+  const candidateInstants = matchedAssignment
+    ? matchedAssignment.instants
+    : db.assignments.flatMap((a) => a.instants || []);
+  const matchedInstant = findMatchingInstant(query, candidateInstants);
 
-  const isGreeting = /^(hi|hello|hey|good morning|good afternoon|good evening|yo|sup|help|what can you do|who are you)\b/i.test(
-    qNorm
-  );
+  const isGreeting =
+    /^(hi|hello|hey|good morning|good afternoon|good evening|yo|sup|help|what can you do|who are you)\b/i.test(
+      qNorm
+    ) &&
+    qNorm.split(' ').length <= 5 &&
+    !matchedTeam &&
+    !matchedAssignment &&
+    !matchedStudent &&
+    !matchedInstant &&
+    !matchedClass;
   const isNegativeCompletionQuery =
     /\b(not yet|not completed|not complete|not completely|incomplete|unfinished|pending|remaining|missing|left|haven t|hasn t|yet to|without|who missed)\b/i.test(
       qNorm
@@ -684,11 +696,6 @@ function runDeterministicAnalyzer(db, requester, query, history) {
       intent: 'ASSIGNMENT_NOT_FOUND',
     };
   }
-
-  const candidateInstants = matchedAssignment
-    ? matchedAssignment.instants
-    : db.assignments.flatMap((a) => a.instants || []);
-  const matchedInstant = findMatchingInstant(query, candidateInstants);
 
   // 0. Dynamic Greeting / Conversational Prompt
   if (isGreeting) {
@@ -784,6 +791,55 @@ function runDeterministicAnalyzer(db, requester, query, history) {
       ],
       rows: incompleteRows,
     };
+  }
+
+  // 1B. PENDING INSTANT ACROSS ASSIGNMENTS (when specific assignment omitted)
+  if (isNegativeCompletionQuery && !isSubmissionQuery && !matchedAssignment && matchedInstant) {
+    const relevantAsgns = db.assignments.filter((a) =>
+      (a.instants || []).some((i) => normalizeText(i.name) === normalizeText(matchedInstant.name))
+    );
+    const rows = [];
+    for (const a of relevantAsgns) {
+      const cls = classMap.get(a.classId);
+      const evalMap = new Map(
+        db.evaluations.filter((e) => e.assignmentId === a.id).map((e) => [e.studentId, e])
+      );
+      const cStudents = allStudents.filter((s) => s.classId === a.classId);
+      const instDef = a.instants.find(
+        (i) => normalizeText(i.name) === normalizeText(matchedInstant.name)
+      );
+      for (const s of cStudents) {
+        if (matchedTeam && s.teamId !== matchedTeam.id) continue;
+        const ev = evalMap.get(s.id);
+        const sc = ev?.scores?.[instDef.id];
+        const done = Boolean(sc && (sc.completed || (sc.marks !== null && sc.marks !== undefined)));
+        if (!done) {
+          rows.push({
+            roll: s.roll || s.username,
+            studentName: s.name,
+            teamName: teamMap.get(s.teamId)?.name || 'Unassigned',
+            className: cls?.name || 'Class',
+            details: a.title,
+            status: `Pending: ${instDef.name}`,
+          });
+        }
+      }
+    }
+    if (relevantAsgns.length > 0) {
+      return {
+        answer: `Found **${rows.length}** pending **${matchedInstant.name}** evaluation(s) across **${relevantAsgns.length}** assignment(s).`,
+        intent: 'INCOMPLETE_INSTANT_MULTI',
+        matchedInstant: matchedInstant.name,
+        columns: [
+          { key: 'roll', label: 'Roll No' },
+          { key: 'studentName', label: 'Student Name' },
+          { key: 'teamName', label: 'Team Name' },
+          { key: 'details', label: 'Assignment' },
+          { key: 'status', label: 'Pending Status' },
+        ],
+        rows,
+      };
+    }
   }
 
   // 2. TEAM COMPARISON

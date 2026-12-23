@@ -139,14 +139,14 @@ export const AcademicAssistantPanel: React.FC<AcademicAssistantPanelProps> = ({
           history: historyToSend,
         }),
       });
-      const data: AssistantResponsePayload = await res.json();
+      const data: any = await res.json().catch(() => ({}));
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          text: data.answer || 'No response received.',
-          payload: data,
+          text: data.answer || data.error || 'No response received.',
+          payload: data.answer ? (data as AssistantResponsePayload) : undefined,
         },
       ]);
     } catch {
