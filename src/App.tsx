@@ -321,10 +321,13 @@ export function App() {
 
   const handleSaveBulkEvaluations = async (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
+    options?: { silent?: boolean }
   ) => {
     await apiPost('/api/evaluations/bulk', { assignmentId, records });
-    showToast('Marks Saved', `Recorded evaluation scores for ${records.length} student(s).`);
+    if (!options?.silent) {
+      showToast('Marks Saved', `Recorded evaluation scores for ${records.length} student(s).`);
+    }
   };
 
   const handlePostAdminComment = async (payload: {

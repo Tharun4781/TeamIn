@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   ArrowLeft,
   Save,
@@ -10,6 +10,8 @@ import {
   ChevronDown,
   ChevronRight,
   Trash2,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   AdminComment,
@@ -31,7 +33,8 @@ interface MatrixEvaluationViewProps {
   onOpenTeamProfile: (teamId: string) => void;
   onSaveBulkEvaluations: (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
+    options?: { silent?: boolean }
   ) => Promise<void>;
   onPostAdminComment: (payload: {
     assignmentId: string;
@@ -53,8 +56,9 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
 }) => {
   const cls = appState.classes.find((c) => c.id === assignment.classId);
   const classTeams = appState.teams.filter((t) => t.classId === assignment.classId);
-  const classStudents = appState.users.filter(
-    (u) => u.role === 'student' && u.classId === assignment.classId
+  const classStudents = useMemo(
+    () => appState.users.filter((u) => u.role === 'student' && u.classId === assignment.classId),
+    [appState.users, assignment.classId]
   );
   const unassignedStudents = classStudents.filter(
     (s) => !s.teamId || !classTeams.some((t) => t.id === s.teamId)
@@ -62,13 +66,31 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
 
   // Local uncommitted score edits layered over server evaluation records
   const [localEdits, setLocalEdits] = useState<Record<string, Record<string, InstantScoreEntry>>>({});
+  const [rawDrafts, setRawDrafts] = useState<Record<string, string>>({});
+  const [editRevision, setEditRevision] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [filterTeamId, setFilterTeamId] = useState<string>('ALL');
 
+  // Refs for race-safe background auto-save & 2D keyboard navigation
+  const localEditsRef = useRef<Record<string, Record<string, InstantScoreEntry>>>({});
+  const editRevisionsRef = useRef<Record<string, number>>({});
+  const inFlightSaveRef = useRef(false);
+  const queuedSaveRef = useRef(false);
+  const appEvaluationsRef = useRef(appState.evaluations);
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    appEvaluationsRef.current = appState.evaluations;
+  }, [appState.evaluations]);
+
   const dirtyStudentIds = Object.keys(localEdits);
 
+  // Pure render-safe helper (reads props/state only)
   const getStudentEffectiveScores = (studentId: string): Record<string, InstantScoreEntry> => {
     const serverEv = appState.evaluations.find(
       (e) => e.assignmentId === assignment.id && e.studentId === studentId
@@ -79,55 +101,208 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     };
   };
 
-  const handleMarkChange = (studentId: string, instantId: string, maxMarks: number, rawStr: string) => {
-    setLocalEdits((prev) => {
-      const current = getStudentEffectiveScores(studentId);
-      const updated = { ...current, ...(prev[studentId] || {}) };
-      if (rawStr === '') {
-        updated[instantId] = { marks: null, completed: false };
-      } else {
-        const parsed = Number(rawStr);
-        const clamped = Number.isFinite(parsed)
-          ? Math.max(0, Math.min(maxMarks, parsed))
-          : null;
-        updated[instantId] = {
-          marks: clamped,
-          completed: clamped !== null,
-        };
+  // Event/effect-only helper (reads latest refs for async flush & rapid typing)
+  const buildLatestEffectiveScores = useCallback(
+    (studentId: string, pendingForStudent?: Record<string, InstantScoreEntry>): Record<string, InstantScoreEntry> => {
+      const serverEv = appEvaluationsRef.current.find(
+        (e) => e.assignmentId === assignment.id && e.studentId === studentId
+      );
+      return {
+        ...(serverEv?.scores || {}),
+        ...(pendingForStudent ?? localEditsRef.current[studentId] ?? {}),
+      };
+    },
+    [assignment.id]
+  );
+
+  const recordStudentEdit = useCallback(
+    (studentId: string, mutate: (current: Record<string, InstantScoreEntry>) => Record<string, InstantScoreEntry>) => {
+      const prevMap = localEditsRef.current;
+      const base = buildLatestEffectiveScores(studentId, prevMap[studentId]);
+      const updated = mutate(base);
+      const nextMap = { ...prevMap, [studentId]: updated };
+      localEditsRef.current = nextMap;
+      editRevisionsRef.current[studentId] = (editRevisionsRef.current[studentId] || 0) + 1;
+      setLocalEdits(nextMap);
+      setAutoSaveState('pending');
+      setSaveErrorMsg('');
+      setEditRevision((v) => v + 1);
+    },
+    [buildLatestEffectiveScores]
+  );
+
+  const flushEvaluations = useCallback(
+    async function performFlush({ silent = true, forceAll = false }: { silent?: boolean; forceAll?: boolean } = {}) {
+      if (inFlightSaveRef.current) {
+        queuedSaveRef.current = true;
+        return;
       }
-      return { ...prev, [studentId]: updated };
+
+      const snapshotMap = localEditsRef.current;
+      let targetIds = Object.keys(snapshotMap);
+      if (targetIds.length === 0) {
+        if (!forceAll) return;
+        targetIds = classStudents.map((s) => s.id);
+      }
+      if (targetIds.length === 0) return;
+
+      const sentRevisions: Record<string, number> = {};
+      const records = targetIds.map((studentId) => {
+        sentRevisions[studentId] = editRevisionsRef.current[studentId] || 0;
+        return {
+          studentId,
+          scores: buildLatestEffectiveScores(studentId, snapshotMap[studentId]),
+        };
+      });
+
+      inFlightSaveRef.current = true;
+      setSaving(true);
+      setAutoSaveState('saving');
+      setSaveErrorMsg('');
+
+      try {
+        await onSaveBulkEvaluations(assignment.id, records, { silent });
+
+        // Clear only records whose revision did not advance while the save request was in flight
+        const remaining: Record<string, Record<string, InstantScoreEntry>> = {};
+        for (const [sid, entries] of Object.entries(localEditsRef.current)) {
+          const currentRev = editRevisionsRef.current[sid] || 0;
+          if (!(sid in sentRevisions) || currentRev > sentRevisions[sid]) {
+            remaining[sid] = entries;
+          }
+        }
+        localEditsRef.current = remaining;
+        setLocalEdits(remaining);
+
+        if (Object.keys(remaining).length === 0) {
+          setAutoSaveState('saved');
+          setLastSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        } else {
+          setAutoSaveState('pending');
+          queuedSaveRef.current = true;
+        }
+      } catch (err: any) {
+        setAutoSaveState('error');
+        setSaveErrorMsg(err?.message || 'Could not save marks.');
+      } finally {
+        inFlightSaveRef.current = false;
+        setSaving(false);
+        if (queuedSaveRef.current) {
+          queuedSaveRef.current = false;
+          void performFlush({ silent: true });
+        }
+      }
+    },
+    [assignment.id, buildLatestEffectiveScores, classStudents, onSaveBulkEvaluations]
+  );
+
+  // Debounced auto-save after any mark or status change
+  useEffect(() => {
+    if (editRevision === 0 || Object.keys(localEditsRef.current).length === 0) return;
+    const timer = setTimeout(() => {
+      void flushEvaluations({ silent: true });
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [editRevision, flushEvaluations]);
+
+  const flushOnUnmountRef = useRef(flushEvaluations);
+  useEffect(() => {
+    flushOnUnmountRef.current = flushEvaluations;
+  }, [flushEvaluations]);
+
+  useEffect(() => {
+    return () => {
+      if (Object.keys(localEditsRef.current).length > 0 && !inFlightSaveRef.current) {
+        void flushOnUnmountRef.current({ silent: true });
+      }
+    };
+  }, []);
+
+  const handleBackWithFlush = async () => {
+    if (Object.keys(localEditsRef.current).length > 0 && !inFlightSaveRef.current) {
+      await flushEvaluations({ silent: true });
+    }
+    onBack();
+  };
+
+  const handleMarkInputChange = (
+    studentId: string,
+    instantId: string,
+    maxMarks: number,
+    rawInput: string
+  ) => {
+    const cellKey = `${studentId}::${instantId}`;
+    const trimmed = rawInput.trim();
+
+    if (trimmed === '') {
+      setRawDrafts((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[cellKey];
+        return copy;
+      });
+      recordStudentEdit(studentId, (base) => ({
+        ...base,
+        [instantId]: { marks: null, completed: false },
+      }));
+      return;
+    }
+
+    if (!/^\d*\.?\d*$/.test(trimmed)) {
+      return;
+    }
+
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) && trimmed !== '.') {
+      return;
+    }
+
+    const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(maxMarks, parsed)) : null;
+
+    if (trimmed.endsWith('.') || (Number.isFinite(parsed) && parsed <= maxMarks && trimmed !== String(clamped))) {
+      setRawDrafts((prev) => ({ ...prev, [cellKey]: trimmed }));
+    } else {
+      setRawDrafts((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[cellKey];
+        return copy;
+      });
+    }
+
+    if (clamped !== null) {
+      recordStudentEdit(studentId, (base) => ({
+        ...base,
+        [instantId]: { marks: clamped, completed: true },
+      }));
+    }
+  };
+
+  const handleMarkInputBlur = (cellKey: string) => {
+    setRawDrafts((prev) => {
+      if (!(cellKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[cellKey];
+      return copy;
     });
   };
 
   const handleToggleCompleted = (studentId: string, instantId: string) => {
-    setLocalEdits((prev) => {
-      const base = { ...getStudentEffectiveScores(studentId), ...(prev[studentId] || {}) };
+    recordStudentEdit(studentId, (base) => {
       const cur = base[instantId] || { marks: null, completed: false };
       const nextCompleted = !cur.completed;
-      base[instantId] = {
-        marks: nextCompleted ? cur.marks : null,
-        completed: nextCompleted,
+      return {
+        ...base,
+        [instantId]: {
+          marks: nextCompleted ? cur.marks : null,
+          completed: nextCompleted,
+        },
       };
-      return { ...prev, [studentId]: base };
     });
   };
 
   const handleSaveAll = async () => {
-    const targetIds = dirtyStudentIds.length > 0 ? dirtyStudentIds : classStudents.map((s) => s.id);
-    if (targetIds.length === 0) return;
-    setSaving(true);
-    try {
-      await onSaveBulkEvaluations(
-        assignment.id,
-        targetIds.map((studentId) => ({
-          studentId,
-          scores: getStudentEffectiveScores(studentId),
-        }))
-      );
-      setLocalEdits({});
-    } finally {
-      setSaving(false);
-    }
+    await flushEvaluations({ silent: false, forceAll: true });
   };
 
   const handleSubmitComment = async (teamId: string) => {
@@ -142,6 +317,60 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     setCommentInputs((prev) => ({ ...prev, [teamId]: '' }));
   };
 
+  const visibleTeams =
+    filterTeamId === 'ALL' ? classTeams : classTeams.filter((t) => t.id === filterTeamId);
+
+  // Ordered visible student rows for seamless 2D arrow-key cursor movement across teams
+  const visibleRowStudentIds: string[] = [];
+  for (const team of visibleTeams) {
+    for (const s of classStudents) {
+      if (s.teamId === team.id) visibleRowStudentIds.push(s.id);
+    }
+  }
+  if (filterTeamId === 'ALL') {
+    for (const s of unassignedStudents) {
+      visibleRowStudentIds.push(s.id);
+    }
+  }
+  const rowIndexByStudentId = new Map<string, number>();
+  visibleRowStudentIds.forEach((id, idx) => rowIndexByStudentId.set(id, idx));
+
+  const handleCellKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    studentId: string,
+    colIdx: number
+  ) => {
+    const rowIdx = rowIndexByStudentId.get(studentId);
+    if (rowIdx === undefined) return;
+
+    let nextRow = rowIdx;
+    let nextCol = colIdx;
+
+    if (e.key === 'ArrowUp') {
+      nextRow = Math.max(0, rowIdx - 1);
+    } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+      nextRow = Math.min(visibleRowStudentIds.length - 1, rowIdx + 1);
+    } else if (e.key === 'ArrowLeft') {
+      nextCol = Math.max(0, colIdx - 1);
+    } else if (e.key === 'ArrowRight') {
+      nextCol = Math.min(assignment.instants.length - 1, colIdx + 1);
+    } else {
+      return;
+    }
+
+    e.preventDefault();
+    const targetStudentId = visibleRowStudentIds[nextRow];
+    const targetInstantId = assignment.instants[nextCol]?.id;
+    if (!targetStudentId || !targetInstantId) return;
+
+    const targetInput = inputRefs.current[`${targetStudentId}::${targetInstantId}`];
+    if (targetInput) {
+      targetInput.focus();
+      targetInput.select();
+      targetInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  };
+
   const renderMemberRow = (student: User) => {
     const scores = getStudentEffectiveScores(student.id);
     const evalSummary = computeStudentAssignmentEvaluation(assignment, { scores });
@@ -153,26 +382,37 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
           <div className="font-mono text-xs text-slate-500">{student.roll || student.username}</div>
           <div className="text-sm font-medium text-slate-900">{student.name}</div>
         </td>
-        {assignment.instants.map((inst) => {
+        {assignment.instants.map((inst, colIdx) => {
           const entry = scores[inst.id];
+          const cellKey = `${student.id}::${inst.id}`;
           const valStr =
-            entry && entry.marks !== null && entry.marks !== undefined ? String(entry.marks) : '';
+            cellKey in rawDrafts
+              ? rawDrafts[cellKey]
+              : entry && entry.marks !== null && entry.marks !== undefined
+              ? String(entry.marks)
+              : '';
           const isDone = Boolean(entry && (entry.completed || valStr !== ''));
           return (
             <td key={inst.id} className="px-3 py-2.5 text-center">
               <div className="inline-flex items-center gap-1.5">
                 <input
-                  type="number"
-                  min={0}
-                  max={inst.maxMarks}
-                  step="0.5"
+                  ref={(el) => {
+                    inputRefs.current[cellKey] = el;
+                  }}
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={`${student.name} - ${inst.name} mark`}
                   value={valStr}
                   placeholder="—"
-                  onChange={(e) => handleMarkChange(student.id, inst.id, inst.maxMarks, e.target.value)}
-                  className="w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={() => handleMarkInputBlur(cellKey)}
+                  onChange={(e) => handleMarkInputChange(student.id, inst.id, inst.maxMarks, e.target.value)}
+                  onKeyDown={(e) => handleCellKeyDown(e, student.id, colIdx)}
+                  className="scroll-mt-40 w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
                 <button
                   type="button"
+                  tabIndex={-1}
                   onClick={() => handleToggleCompleted(student.id, inst.id)}
                   title={isDone ? 'Completed (Click to mark pending)' : 'Pending (Click to mark complete)'}
                   className={`p-1 rounded border transition-colors ${
@@ -438,9 +678,6 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     );
   };
 
-  const visibleTeams =
-    filterTeamId === 'ALL' ? classTeams : classTeams.filter((t) => t.id === filterTeamId);
-
   return (
     <div className="space-y-5">
       {/* Top Evaluation Bar */}
@@ -448,8 +685,9 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleBackWithFlush}
             className="p-2 border border-slate-200 rounded-md hover:bg-slate-50 text-slate-700"
+            title="Save pending marks & go back"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -467,7 +705,49 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Live Auto-Save Status Pill */}
+          <div
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+              autoSaveState === 'saving'
+                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                : autoSaveState === 'pending'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : autoSaveState === 'error'
+                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                : autoSaveState === 'saved'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            {autoSaveState === 'saving' ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Auto-saving...</span>
+              </>
+            ) : autoSaveState === 'pending' ? (
+              <>
+                <Clock className="w-3.5 h-3.5" />
+                <span>Pending auto-save ({dirtyStudentIds.length})</span>
+              </>
+            ) : autoSaveState === 'error' ? (
+              <>
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>{saveErrorMsg || 'Auto-save failed'}</span>
+              </>
+            ) : autoSaveState === 'saved' ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Auto-saved{lastSavedAt ? ` at ${lastSavedAt}` : ''}</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" />
+                <span>Auto-save active • Arrow keys navigate cells</span>
+              </>
+            )}
+          </div>
+
           <select
             value={filterTeamId}
             onChange={(e) => setFilterTeamId(e.target.value)}
@@ -496,8 +776,8 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
               {saving
                 ? 'Saving...'
                 : dirtyStudentIds.length > 0
-                ? `Save ${dirtyStudentIds.length} Modified Record(s)`
-                : 'Save Evaluation Matrix'}
+                ? `Save ${dirtyStudentIds.length} Now`
+                : 'Save All'}
             </span>
           </button>
         </div>
