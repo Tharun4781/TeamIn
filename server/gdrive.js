@@ -9,7 +9,10 @@ const OAUTH_FILE = path.join(__dirname, 'gdrive-oauth.json');
 const SYSTEM_DB_FOLDER_NAME = 'TeamIn-System-DB';
 const SYSTEM_DB_FILE_NAME = 'teamin_database.json';
 
+const moduleStartTime = Date.now();
 let cachedConfig = null;
+let cachedConfigMtime = 0;
+let cachedRefreshToken = null;
 let cachedAccessToken = null;
 let tokenExpiresAt = 0;
 
@@ -33,7 +36,33 @@ if (sessionCleanupInterval.unref) {
   sessionCleanupInterval.unref();
 }
 
+function readLocalOAuthConfig() {
+  if (!fs.existsSync(OAUTH_FILE)) {
+    cachedConfig = null;
+    cachedConfigMtime = 0;
+    return null;
+  }
+  try {
+    const stat = fs.statSync(OAUTH_FILE);
+    if (!cachedConfig || stat.mtimeMs !== cachedConfigMtime) {
+      cachedConfig = JSON.parse(fs.readFileSync(OAUTH_FILE, 'utf-8'));
+      cachedConfigMtime = stat.mtimeMs;
+    }
+    return cachedConfig;
+  } catch (e) {
+    console.error('[GDrive] Error reading oauth config:', e);
+    return null;
+  }
+}
+
 export function getGDriveConfig() {
+  const fileConfig = readLocalOAuthConfig();
+
+  // Hot-reload local OAuth tokens updated by auth-gdrive.js after server startup
+  if (fileConfig && fileConfig.refresh_token && fileConfig.client_id && cachedConfigMtime > moduleStartTime) {
+    return fileConfig;
+  }
+
   // 1. Support Cloud Hosting Environment Variables (Render, Vercel, Railway)
   if (process.env.GDRIVE_REFRESH_TOKEN && process.env.GDRIVE_CLIENT_ID) {
     return {
@@ -45,15 +74,7 @@ export function getGDriveConfig() {
   }
 
   // 2. Support local JSON credentials file
-  if (cachedConfig) return cachedConfig;
-  if (!fs.existsSync(OAUTH_FILE)) return null;
-  try {
-    cachedConfig = JSON.parse(fs.readFileSync(OAUTH_FILE, 'utf-8'));
-    return cachedConfig;
-  } catch (e) {
-    console.error('[GDrive] Error reading oauth config:', e);
-    return null;
-  }
+  return fileConfig;
 }
 
 export function isGDriveConfigured() {
@@ -64,6 +85,12 @@ export function isGDriveConfigured() {
 export async function getValidAccessToken() {
   const config = getGDriveConfig();
   if (!config || !config.refresh_token) return null;
+
+  if (cachedRefreshToken !== config.refresh_token) {
+    cachedRefreshToken = config.refresh_token;
+    cachedAccessToken = null;
+    tokenExpiresAt = 0;
+  }
 
   const now = Date.now();
   if (cachedAccessToken && now < tokenExpiresAt - 60000) {
