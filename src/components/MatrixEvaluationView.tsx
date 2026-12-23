@@ -12,6 +12,9 @@ import {
   Trash2,
   Loader2,
   AlertCircle,
+  UserX,
+  UserCheck,
+  FileDown,
 } from 'lucide-react';
 import type {
   AdminComment,
@@ -24,6 +27,7 @@ import type {
 } from '../types';
 import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
 import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
+import { exportTeamReportCardPdf } from '../utils/reportCardPdf';
 import { MediaPreview } from './MediaPreview';
 import { TeamOverallScoreBar } from './TeamOverallScoreBar';
 
@@ -35,8 +39,8 @@ interface MatrixEvaluationViewProps {
   onOpenTeamProfile: (teamId: string) => void;
   onSaveBulkEvaluations: (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
-    options?: { silent?: boolean }
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
+    options?: { silent?: boolean; actionLabel?: string }
   ) => Promise<void>;
   onPostAdminComment: (payload: {
     assignmentId: string;
@@ -69,6 +73,17 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [filterTeamId, setFilterTeamId] = useState<string>('ALL');
+  const [togglingAbsentId, setTogglingAbsentId] = useState<string | null>(null);
+
+  const evalByStudentId = useMemo(
+    () =>
+      new Map(
+        appState.evaluations
+          .filter((e) => e.assignmentId === assignment.id)
+          .map((e) => [e.studentId, e])
+      ),
+    [appState.evaluations, assignment.id]
+  );
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -169,51 +184,105 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
     }
   };
 
+  const handleToggleAbsent = async (studentId: string) => {
+    const currentlyAbsent = Boolean(evalByStudentId.get(studentId)?.absent);
+    setTogglingAbsentId(studentId);
+    try {
+      await flushIfDirty();
+      await onSaveBulkEvaluations(
+        assignment.id,
+        [{ studentId, scores: {}, absent: !currentlyAbsent }],
+        { silent: true }
+      );
+    } finally {
+      setTogglingAbsentId(null);
+    }
+  };
+
   const renderMemberRow = (student: User) => {
+    const evRecord = evalByStudentId.get(student.id);
+    const isAbsent = Boolean(evRecord?.absent);
     const scores = getStudentEffectiveScores(student.id);
-    const evalSummary = computeStudentAssignmentEvaluation(assignment, { scores });
+    const evalSummary = computeStudentAssignmentEvaluation(assignment, { scores, absent: isAbsent });
     const isDirty = Boolean(localEdits[student.id]);
 
     return (
-      <tr key={student.id} className={`border-b border-slate-100 hover:bg-slate-50/70 ${isDirty ? 'bg-amber-50/40' : ''}`}>
+      <tr
+        key={student.id}
+        className={`border-b border-slate-100 hover:bg-slate-50/70 ${
+          isAbsent ? 'bg-rose-50/30' : isDirty ? 'bg-amber-50/40' : ''
+        }`}
+      >
         <td className="px-4 py-2.5 whitespace-nowrap">
-          <div className="font-mono text-xs text-slate-500">{student.roll || student.username}</div>
-          <div className="text-sm font-medium text-slate-900">{student.name}</div>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-xs text-slate-500">{student.roll || student.username}</div>
+              <div className="text-sm font-medium text-slate-900 flex items-center gap-1.5">
+                <span>{student.name}</span>
+                {isAbsent && (
+                  <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-rose-100 text-rose-800 border border-rose-200">
+                    Absent
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={togglingAbsentId === student.id}
+              onClick={() => void handleToggleAbsent(student.id)}
+              title={
+                isAbsent
+                  ? 'Mark Present (include in Split ÷N)'
+                  : 'Mark Absent (exclude from Split ÷N, score 0)'
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                isAbsent
+                  ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                  : 'bg-white text-slate-500 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+              }`}
+            >
+              {isAbsent ? <UserCheck className="w-2.5 h-2.5" /> : <UserX className="w-2.5 h-2.5" />}
+              <span>{isAbsent ? 'Present' : 'Absent'}</span>
+            </button>
+          </div>
         </td>
         {assignment.instants.map((inst, colIdx) => {
           const entry = scores[inst.id];
           const cellKey = `${student.id}::${inst.id}`;
-          const valStr =
-            cellKey in rawDrafts
-              ? rawDrafts[cellKey]
-              : entry && entry.marks !== null && entry.marks !== undefined
-              ? String(entry.marks)
-              : '';
+          const valStr = isAbsent
+            ? ''
+            : cellKey in rawDrafts
+            ? rawDrafts[cellKey]
+            : entry && entry.marks !== null && entry.marks !== undefined
+            ? String(entry.marks)
+            : '';
           const isDone = Boolean(entry && (entry.completed || valStr !== ''));
           return (
             <td key={inst.id} className="px-3 py-2.5 text-center">
-              <div className="inline-flex items-center gap-1.5">
+              <div className={`inline-flex items-center gap-1.5 ${isAbsent ? 'opacity-50' : ''}`}>
                 <input
                   ref={(el) => {
                     inputRefs.current[cellKey] = el;
                   }}
                   type="text"
                   inputMode="decimal"
+                  disabled={isAbsent}
                   aria-label={`${student.name} - ${inst.name} mark`}
                   value={valStr}
-                  placeholder="—"
+                  placeholder={isAbsent ? 'ABS' : '—'}
                   onFocus={(e) => e.currentTarget.select()}
                   onBlur={() => handleMarkInputBlur(cellKey)}
                   onChange={(e) => handleMarkInputChange(student.id, inst.id, inst.maxMarks, e.target.value)}
                   onKeyDown={(e) => handleCellKeyDown(e, student.id, colIdx)}
-                  className="scroll-mt-40 w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  className="scroll-mt-40 w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 disabled:bg-slate-100 disabled:text-rose-700"
                 />
                 <button
                   type="button"
                   tabIndex={-1}
+                  disabled={isAbsent}
                   onClick={() => handleToggleCompleted(student.id, inst.id)}
                   title={isDone ? 'Completed (Click to mark pending)' : 'Pending (Click to mark complete)'}
-                  className={`p-1 rounded border transition-colors ${
+                  className={`p-1 rounded border transition-colors disabled:opacity-40 ${
                     isDone
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                       : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-600'
@@ -248,8 +317,12 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
 
   const renderTeamBlock = (team: Team) => {
     const members = classStudents.filter((s) => s.teamId === team.id);
+    const absentMemberIds = members
+      .filter((m) => Boolean(evalByStudentId.get(m.id)?.absent))
+      .map((m) => m.id);
     const teamTotal = round2(
       members.reduce((sum, m) => {
+        if (evalByStudentId.get(m.id)?.absent) return sum;
         const ev = computeStudentAssignmentEvaluation(assignment, {
           scores: getStudentEffectiveScores(m.id),
         });
@@ -295,6 +368,15 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
           </div>
 
           <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => exportTeamReportCardPdf(appState, team.id, assignment.id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 rounded-md"
+              title="Download Team Report Card PDF"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Team PDF</span>
+            </button>
             <div className="text-right">
               <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
                 Team Assignment Total (Sum)
@@ -312,6 +394,7 @@ export const MatrixEvaluationView: React.FC<MatrixEvaluationViewProps> = ({
             <TeamOverallScoreBar
               assignment={assignment}
               memberIds={members.map((m) => m.id)}
+              absentMemberIds={absentMemberIds}
               onApplyBatchScores={applyBatchScores}
             />
           </div>

@@ -7,6 +7,11 @@ import {
   computeTeamAssignmentEvaluation,
   computeTeamCumulativeSummary,
 } from '../../shared/grading.js';
+import {
+  exportStudentReportCardPdf,
+  exportTeamReportCardPdf,
+  getReportGeneratedTimestamp,
+} from '../utils/reportCardPdf';
 
 // 1. Class Creation / Edit Modal (Join Code & Archive Support)
 export const ClassModal: React.FC<{
@@ -540,28 +545,44 @@ export const UserModal: React.FC<{
   );
 };
 
-// 4. Official PDF Marksheet Exporter
+// 4. Official PDF Marksheet & Report Card Exporter
 export const PdfExportModal: React.FC<{
   appState: AppState;
   onClose: () => void;
 }> = ({ appState, onClose }) => {
+  const [reportMode, setReportMode] = useState<'summary' | 'matrix' | 'team' | 'student'>('team');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(
-    appState.assignments[0]?.id || 'ALL_TEAMS'
+    appState.assignments[0]?.id || 'ALL'
   );
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(appState.teams[0]?.id || '');
+  const students = appState.users
+    .filter((u) => u.role === 'student')
+    .sort((a, b) => (a.roll || a.username).localeCompare(b.roll || b.username));
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(students[0]?.id || '');
 
   const exportPdf = () => {
+    if (reportMode === 'team' && selectedTeamId) {
+      exportTeamReportCardPdf(appState, selectedTeamId, selectedAssignmentId);
+      onClose();
+      return;
+    }
+    if (reportMode === 'student' && selectedStudentId) {
+      exportStudentReportCardPdf(appState, selectedStudentId, selectedAssignmentId);
+      onClose();
+      return;
+    }
+
     const doc = new jsPDF() as any;
     const classMap = new Map(appState.classes.map((c) => [c.id, c]));
-    const students = appState.users.filter((u) => u.role === 'student');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
     doc.text('TEAMIN ACADEMIC EVALUATION MARKSHEET', 14, 18);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 24);
+    doc.text(`Generated: ${getReportGeneratedTimestamp()}`, 14, 24);
 
-    if (selectedAssignmentId === 'ALL_TEAMS') {
+    if (reportMode === 'summary') {
       const rows = appState.teams.map((t) => {
         const cls = classMap.get(t.classId);
         const members = students.filter((s) => s.teamId === t.id);
@@ -583,9 +604,8 @@ export const PdfExportModal: React.FC<{
       });
       doc.save('TeamIn_All_Teams_Marksheet.pdf');
     } else {
-      const assignment: Assignment | undefined = appState.assignments.find(
-        (a) => a.id === selectedAssignmentId
-      );
+      const assignment: Assignment | undefined =
+        appState.assignments.find((a) => a.id === selectedAssignmentId) || appState.assignments[0];
       if (!assignment) return;
       const cls = classMap.get(assignment.classId);
       doc.setFontSize(10);
@@ -620,8 +640,14 @@ export const PdfExportModal: React.FC<{
           const bodyRows = evalRes.memberBreakdown.map((mb) => [
             mb.student.roll || mb.student.username,
             mb.student.name,
-            ...mb.breakdown.map((b) => (b.marks !== null ? `${b.marks} (${b.weightedScore}%)` : 'Pending')),
-            String(mb.weightedTotal),
+            ...mb.breakdown.map((b) =>
+              mb.evaluation?.absent
+                ? 'ABS'
+                : b.marks !== null
+                ? `${b.marks} (${b.weightedScore}%)`
+                : 'Pending'
+            ),
+            mb.evaluation?.absent ? '0 (ABS)' : String(mb.weightedTotal),
           ]);
           bodyRows.push([
             'TEAM TOTAL',
@@ -657,26 +683,92 @@ export const PdfExportModal: React.FC<{
           </button>
         </div>
         <div className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Report Scope</label>
-            <select
-              value={selectedAssignmentId}
-              onChange={(e) => setSelectedAssignmentId(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-            >
-              <option value="ALL_TEAMS">All Teams — Cumulative Marksheet (All Classes)</option>
-              {appState.assignments.map((a) => {
-                const cls = appState.classes.find((c) => c.id === a.classId);
-                return (
-                  <option key={a.id} value={a.id}>
-                    {a.title} ({cls?.name || 'Class'}) — Rubric Matrix
-                  </option>
-                );
-              })}
-            </select>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ['team', 'Team Report Card'],
+                ['student', 'Student Report Card'],
+                ['matrix', 'Assignment Matrix'],
+                ['summary', 'All Teams Summary'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setReportMode(mode)}
+                className={`px-3 py-2 text-xs font-medium rounded-md border transition-colors ${
+                  reportMode === mode
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+
+          {reportMode === 'team' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Select Team</label>
+              <select
+                value={selectedTeamId}
+                onChange={(e) => setSelectedTeamId(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {appState.teams.map((t) => {
+                  const cls = appState.classes.find((c) => c.id === t.classId);
+                  return (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({cls?.name || 'Class'})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
+          {reportMode === 'student' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Select Student</label>
+              <select
+                value={selectedStudentId}
+                onChange={(e) => setSelectedStudentId(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {students.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.roll || s.username} — {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {reportMode !== 'summary' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Assignment Scope</label>
+              <select
+                value={selectedAssignmentId}
+                onChange={(e) => setSelectedAssignmentId(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {reportMode !== 'matrix' && (
+                  <option value="ALL">All Graded Assignments (Cumulative Report Card)</option>
+                )}
+                {appState.assignments.map((a) => {
+                  const cls = appState.classes.find((c) => c.id === a.classId);
+                  return (
+                    <option key={a.id} value={a.id}>
+                      {a.title} ({cls?.name || 'Class'})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           <p className="text-xs text-slate-500">
-            Includes weighted breakdown per marking instant and the exact team sum calculated from each member&apos;s marks.
+            Includes rubric breakdowns, Absent tags, jury panel summary (when scored by evaluators), official faculty remarks, and signature lines.
           </p>
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
             <button

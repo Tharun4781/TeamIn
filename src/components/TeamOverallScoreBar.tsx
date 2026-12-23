@@ -6,31 +6,37 @@ import { buildTeamOverallScoreDistribution, round2 } from '../../shared/grading.
 interface TeamOverallScoreBarProps {
   assignment: Assignment;
   memberIds: string[];
+  absentMemberIds?: string[];
   compact?: boolean;
   onApplyBatchScores: (scoresByStudentId: Record<string, Record<string, InstantScoreEntry>>) => void;
 }
 
 /**
  * Allows faculty to enter one overall team score out of 100 and either split it
- * equally across all team members (default: X ÷ N) or assign the same mark to each member.
+ * equally across present team members (default: X ÷ present count, excluding absent members)
+ * or assign the same mark to every present member.
  * Rubric instants are filled proportionally and stay individually editable afterwards.
  */
 export const TeamOverallScoreBar: React.FC<TeamOverallScoreBarProps> = ({
   assignment,
   memberIds,
+  absentMemberIds = [],
   compact = false,
   onApplyBatchScores,
 }) => {
   const [scoreInput, setScoreInput] = useState('');
   const [mode, setMode] = useState<'split' | 'same'>('split');
 
-  const memberCount = memberIds.length;
+  const absentSet = new Set(absentMemberIds);
+  const presentIds = memberIds.filter((id) => !absentSet.has(id));
+  const presentCount = presentIds.length;
+  const absentCount = memberIds.length - presentCount;
   const trimmed = scoreInput.trim();
   const parsed = trimmed === '' ? NaN : Number(trimmed);
-  const isValid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 && memberCount > 0;
+  const isValid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 && presentCount > 0;
 
   const preview = isValid
-    ? buildTeamOverallScoreDistribution(assignment, memberIds, parsed, mode)
+    ? buildTeamOverallScoreDistribution(assignment, memberIds, parsed, mode, absentMemberIds)
     : null;
 
   const handleApply = () => {
@@ -68,9 +74,9 @@ export const TeamOverallScoreBar: React.FC<TeamOverallScoreBarProps> = ({
             className={`px-2 py-1 font-medium transition-colors ${
               mode === 'split' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
-            title="Divide overall mark equally across all team members"
+            title="Divide overall mark equally across present team members"
           >
-            Split (÷{memberCount})
+            Split (÷{presentCount}{absentCount > 0 ? ' pres.' : ''})
           </button>
           <button
             type="button"
@@ -78,11 +84,16 @@ export const TeamOverallScoreBar: React.FC<TeamOverallScoreBarProps> = ({
             className={`px-2 py-1 font-medium border-l border-slate-300 transition-colors ${
               mode === 'same' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
-            title="Give the same mark out of 100 to every team member"
+            title="Give the same mark out of 100 to every present team member"
           >
             Same Each
           </button>
         </div>
+        {absentCount > 0 && (
+          <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-rose-50 text-rose-700 border border-rose-200">
+            {absentCount} absent excluded
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -100,7 +111,7 @@ export const TeamOverallScoreBar: React.FC<TeamOverallScoreBarProps> = ({
             }}
             placeholder="0–100"
             aria-label="Overall team mark out of 100"
-            disabled={memberCount === 0}
+            disabled={presentCount === 0}
             className="w-16 px-2 py-1 text-center text-xs font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 disabled:opacity-50"
           />
           <span className="text-[11px] font-mono text-slate-500">/100</span>
@@ -118,7 +129,8 @@ export const TeamOverallScoreBar: React.FC<TeamOverallScoreBarProps> = ({
         {preview && (
           <span className="text-[11px] font-mono text-slate-600 tabular-nums">
             → {preview.perStudentScore}/100 each (sum {preview.expectedTeamTotal}
-            {mode === 'same' ? `/${round2(memberCount * 100)}` : ''})
+            {mode === 'same' ? `/${round2(presentCount * 100)}` : ''})
+            {preview.absentCount > 0 ? ` • ${preview.absentCount} ABS=0` : ''}
           </span>
         )}
       </div>

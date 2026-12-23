@@ -15,19 +15,27 @@ import {
   Users,
   ChevronLeft,
   ChevronRight,
+  FileDown,
+  Scale,
+  UserX,
+  UserCheck,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AppState,
   Assignment,
   InstantScoreEntry,
   Team,
+  User,
 } from '../types';
 import {
+  computeJuryAverageScores,
   computeStudentAssignmentEvaluation,
   getSubmissionDueStatus,
   round2,
 } from '../../shared/grading.js';
 import { useEvaluationAutoSave } from '../hooks/useEvaluationAutoSave';
+import { exportTeamReportCardPdf } from '../utils/reportCardPdf';
 import { MediaPreview } from './MediaPreview';
 import { CommentBankPopover } from './CommentBankPopover';
 import { TeamOverallScoreBar } from './TeamOverallScoreBar';
@@ -35,6 +43,7 @@ import { TeamOverallScoreBar } from './TeamOverallScoreBar';
 interface SubmissionGradingDrawerProps {
   team: Team;
   assignment: Assignment;
+  currentUser: User;
   teamQueue?: Team[];
   initialSubmissionId?: string;
   appState: AppState;
@@ -44,9 +53,15 @@ interface SubmissionGradingDrawerProps {
   onReturnTeamGrades: (assignmentId: string, teamId: string) => Promise<void>;
   onSaveBulkEvaluations: (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
+    options?: { silent?: boolean; actionLabel?: string }
+  ) => Promise<void>;
+  onSaveJuryEvaluations: (
+    assignmentId: string,
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
     options?: { silent?: boolean }
   ) => Promise<void>;
+  onApplyJuryAverage: (assignmentId: string, teamId?: string) => Promise<void>;
   onPostAdminComment: (payload: {
     assignmentId: string;
     targetType: 'team' | 'student' | 'submission';
@@ -66,6 +81,7 @@ interface SubmissionGradingDrawerProps {
 export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = ({
   team,
   assignment,
+  currentUser,
   teamQueue = [],
   initialSubmissionId,
   appState,
@@ -74,6 +90,8 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
   onOpenFullMatrix,
   onReturnTeamGrades,
   onSaveBulkEvaluations,
+  onSaveJuryEvaluations,
+  onApplyJuryAverage,
   onPostAdminComment,
   onDeleteAdminComment,
   onAddCommentBank,
@@ -102,6 +120,9 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const [returning, setReturning] = useState(false);
+  const [gradingMode, setGradingMode] = useState<'final' | 'jury'>('final');
+  const [applyingJury, setApplyingJury] = useState(false);
+  const [togglingAbsentId, setTogglingAbsentId] = useState<string | null>(null);
 
   const teamQueueIndex = teamQueue.findIndex((t) => t.id === team.id);
   const prevTeam = teamQueueIndex > 0 ? teamQueue[teamQueueIndex - 1] : null;
@@ -115,13 +136,37 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
     );
 
   const teamDueStatus = getSubmissionDueStatus(assignment, approvedSubs);
+  const teamEvalMap = new Map(
+    appState.evaluations
+      .filter((e) => e.assignmentId === assignment.id && e.teamId === team.id)
+      .map((e) => [e.studentId, e])
+  );
+  const absentMemberIds = members
+    .filter((m) => Boolean(teamEvalMap.get(m.id)?.absent))
+    .map((m) => m.id);
+  const judgeIdsOnTeam = new Set<string>();
+  teamEvalMap.forEach((ev) => {
+    Object.keys(ev.evaluatorScores || {}).forEach((jid) => judgeIdsOnTeam.add(jid));
+  });
+
   const gradedTeamEvals = appState.evaluations.filter(
-    (e) => e.assignmentId === assignment.id && e.teamId === team.id && hasScoredMarks(e.scores)
+    (e) =>
+      e.assignmentId === assignment.id &&
+      e.teamId === team.id &&
+      (Boolean(e.absent) || hasScoredMarks(e.scores))
   );
   const hasGradedTeamEvals = gradedTeamEvals.length > 0;
   const hasDraftEvals = gradedTeamEvals.some((e) => e.returned === false);
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const hookEvaluations =
+    gradingMode === 'jury'
+      ? appState.evaluations.map((ev) => ({
+          ...ev,
+          scores: ev.evaluatorScores?.[currentUser.id]?.scores || {},
+        }))
+      : appState.evaluations;
 
   const {
     localEdits,
@@ -140,10 +185,32 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
     flushIfDirty,
   } = useEvaluationAutoSave({
     assignmentId: assignment.id,
-    evaluations: appState.evaluations,
+    evaluations: hookEvaluations,
     fallbackStudentIds: members.map((m) => m.id),
-    onSaveBulkEvaluations,
+    onSaveBulkEvaluations:
+      gradingMode === 'jury' ? onSaveJuryEvaluations : onSaveBulkEvaluations,
   });
+
+  const handleToggleAbsent = async (studentId: string) => {
+    const currentlyAbsent = Boolean(teamEvalMap.get(studentId)?.absent);
+    setTogglingAbsentId(studentId);
+    try {
+      await flushIfDirty();
+      await onSaveBulkEvaluations(
+        assignment.id,
+        [{ studentId, scores: {}, absent: !currentlyAbsent }],
+        { silent: true }
+      );
+    } finally {
+      setTogglingAbsentId(null);
+    }
+  };
+
+  const handleSwitchMode = async (nextMode: 'final' | 'jury') => {
+    if (nextMode === gradingMode) return;
+    await flushIfDirty();
+    setGradingMode(nextMode);
+  };
 
   const handleSafeClose = async () => {
     await flushIfDirty();
@@ -170,8 +237,11 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
 
   const teamTotal = round2(
     members.reduce((sum, m) => {
+      const evRecord = teamEvalMap.get(m.id);
+      if (gradingMode === 'final' && evRecord?.absent) return sum;
       const ev = computeStudentAssignmentEvaluation(assignment, {
         scores: getStudentEffectiveScores(m.id),
+        absent: gradingMode === 'final' && Boolean(evRecord?.absent),
       });
       return sum + ev.weightedTotal;
     }, 0)
@@ -409,6 +479,16 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
 
             <button
               type="button"
+              onClick={() => exportTeamReportCardPdf(appState, team.id, assignment.id)}
+              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-md"
+              title="Download official Team Report Card PDF"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Report PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 void (async () => {
                   await flushIfDirty();
@@ -539,10 +619,16 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
             <div className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Team Assignment Total (Sum)
+                  {gradingMode === 'jury'
+                    ? `My Jury Total (${currentUser.name})`
+                    : 'Team Assignment Total (Sum)'}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
-                  Sum of all {members.length} team members&apos; weighted scores
+                  {gradingMode === 'jury'
+                    ? 'Independent panel marks — auto-averaged with other judges'
+                    : `Sum of ${members.length - absentMemberIds.length} present${
+                        absentMemberIds.length > 0 ? ` (${absentMemberIds.length} absent)` : ''
+                      } member(s)`}
                 </div>
               </div>
               <div className="font-mono text-xl font-bold text-slate-900 tabular-nums">
@@ -550,10 +636,62 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
               </div>
             </div>
 
+            {/* Grading Mode Switcher: Final Score vs Independent Jury Panel */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-xs">
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchMode('final')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                    gradingMode === 'final'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Final Score
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchMode('jury')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors ${
+                    gradingMode === 'jury'
+                      ? 'bg-violet-700 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Scale className="w-3 h-3" />
+                  <span>My Jury Score{judgeIdsOnTeam.size > 0 ? ` (${judgeIdsOnTeam.size})` : ''}</span>
+                </button>
+              </div>
+
+              {judgeIdsOnTeam.size > 0 && (
+                <button
+                  type="button"
+                  disabled={applyingJury}
+                  onClick={() => {
+                    void (async () => {
+                      setApplyingJury(true);
+                      try {
+                        await flushIfDirty();
+                        await onApplyJuryAverage(assignment.id, team.id);
+                      } finally {
+                        setApplyingJury(false);
+                      }
+                    })();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-900 rounded-md disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${applyingJury ? 'animate-spin' : ''}`} />
+                  <span>Apply Jury Avg</span>
+                </button>
+              )}
+            </div>
+
             {members.length > 0 && assignment.instants.length > 0 && (
               <TeamOverallScoreBar
                 assignment={assignment}
                 memberIds={members.map((m) => m.id)}
+                absentMemberIds={gradingMode === 'final' ? absentMemberIds : []}
                 compact
                 onApplyBatchScores={applyBatchScores}
               />
@@ -577,51 +715,130 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
               ) : (
                 <div className="space-y-2.5">
                   {members.map((student) => {
+                    const evRecord = teamEvalMap.get(student.id);
+                    const isAbsent = Boolean(evRecord?.absent);
                     const scores = getStudentEffectiveScores(student.id);
-                    const evalSummary = computeStudentAssignmentEvaluation(assignment, { scores });
+                    const evalSummary = computeStudentAssignmentEvaluation(assignment, {
+                      scores,
+                      absent: gradingMode === 'final' && isAbsent,
+                    });
                     const isDirty = Boolean(localEdits[student.id]);
+                    const judgeMap = evRecord?.evaluatorScores || {};
+                    const judgeEntries = Object.values(judgeMap).filter((j) => j && j.scores && !j.absent);
+                    const juryAvg =
+                      judgeEntries.length > 0
+                        ? computeJuryAverageScores(assignment, judgeMap)
+                        : null;
+                    const juryAvgScore =
+                      juryAvg && juryAvg.hasScores
+                        ? computeStudentAssignmentEvaluation(assignment, { scores: juryAvg.scores })
+                            .weightedTotal
+                        : null;
 
                     return (
                       <div
                         key={student.id}
                         className={`border rounded-lg p-3 space-y-2.5 ${
-                          isDirty ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200 bg-white'
+                          isAbsent && gradingMode === 'final'
+                            ? 'border-rose-200 bg-rose-50/30'
+                            : isDirty
+                            ? 'border-amber-300 bg-amber-50/30'
+                            : 'border-slate-200 bg-white'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 truncate">
-                              {student.name}
+                            <div className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                              <span>{student.name}</span>
+                              {isAbsent && gradingMode === 'final' && (
+                                <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-rose-100 text-rose-800 border border-rose-200">
+                                  Absent
+                                </span>
+                              )}
                             </div>
                             <div className="font-mono text-[10px] text-slate-500">
                               {student.roll || student.username}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {gradingMode === 'final' && (
+                              <button
+                                type="button"
+                                disabled={togglingAbsentId === student.id}
+                                onClick={() => void handleToggleAbsent(student.id)}
+                                title={
+                                  isAbsent
+                                    ? 'Restore student as Present (include in Split ÷N)'
+                                    : 'Mark student Absent (exclude from Split ÷N, score 0)'
+                                }
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                                  isAbsent
+                                    ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                                    : 'bg-white text-slate-500 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                                }`}
+                              >
+                                {isAbsent ? (
+                                  <>
+                                    <UserCheck className="w-2.5 h-2.5" />
+                                    <span>Present</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserX className="w-2.5 h-2.5" />
+                                    <span>Absent</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                             <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                              {evalSummary.weightedTotal}
+                              {isAbsent && gradingMode === 'final' ? '0' : evalSummary.weightedTotal}
                               <span className="text-slate-400 font-normal">/100</span>
                             </span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
-                                evalSummary.status === 'completed'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : evalSummary.status === 'in_progress'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              {evalSummary.completedCount}/{evalSummary.totalInstants}
-                            </span>
+                            {!(isAbsent && gradingMode === 'final') && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                  evalSummary.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : evalSummary.status === 'in_progress'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {evalSummary.completedCount}/{evalSummary.totalInstants}
+                              </span>
+                            )}
                           </div>
                         </div>
+
+                        {judgeEntries.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] bg-violet-50/70 border border-violet-200 rounded px-2 py-1">
+                            <span className="font-semibold text-violet-900">Jury:</span>
+                            {judgeEntries.map((j) => {
+                              const jr = computeStudentAssignmentEvaluation(assignment, {
+                                scores: j.scores,
+                              });
+                              return (
+                                <span key={j.evaluatorId} className="font-mono text-violet-800">
+                                  {j.evaluatorName.split(' ')[0]}={jr.weightedTotal}
+                                </span>
+                              );
+                            })}
+                            {juryAvgScore !== null && (
+                              <span className="ml-auto font-mono font-semibold text-emerald-800">
+                                Avg: {juryAvgScore}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-2 gap-2">
                           {assignment.instants.map((inst, colIdx) => {
                             const entry = scores[inst.id];
                             const cellKey = `${student.id}::${inst.id}`;
                             const valStr =
-                              cellKey in rawDrafts
+                              isAbsent && gradingMode === 'final'
+                                ? ''
+                                : cellKey in rawDrafts
                                 ? rawDrafts[cellKey]
                                 : entry && entry.marks !== null && entry.marks !== undefined
                                 ? String(entry.marks)
@@ -631,7 +848,11 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                             return (
                               <div
                                 key={inst.id}
-                                className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1.5"
+                                className={`flex items-center justify-between gap-1.5 border rounded px-2 py-1.5 ${
+                                  isAbsent && gradingMode === 'final'
+                                    ? 'bg-slate-100/70 border-slate-200 opacity-60'
+                                    : 'bg-slate-50 border-slate-200'
+                                }`}
                               >
                                 <div className="min-w-0">
                                   <div className="text-[11px] font-medium text-slate-800 truncate">
@@ -648,9 +869,10 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                                     }}
                                     type="text"
                                     inputMode="decimal"
+                                    disabled={isAbsent && gradingMode === 'final'}
                                     aria-label={`Drawer ${student.name} - ${inst.name} mark`}
                                     value={valStr}
-                                    placeholder="—"
+                                    placeholder={isAbsent && gradingMode === 'final' ? 'ABS' : '—'}
                                     onFocus={(e) => e.currentTarget.select()}
                                     onBlur={() => handleMarkInputBlur(cellKey)}
                                     onChange={(e) =>
@@ -662,14 +884,15 @@ export const SubmissionGradingDrawer: React.FC<SubmissionGradingDrawerProps> = (
                                       )
                                     }
                                     onKeyDown={(e) => handleCellKeyDown(e, student.id, colIdx)}
-                                    className="w-12 px-1.5 py-1 text-center text-xs font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                                    className="w-12 px-1.5 py-1 text-center text-xs font-mono tabular-nums border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 disabled:bg-slate-100 disabled:text-rose-700"
                                   />
                                   <button
                                     type="button"
                                     tabIndex={-1}
+                                    disabled={isAbsent && gradingMode === 'final'}
                                     onClick={() => handleToggleCompleted(student.id, inst.id)}
                                     title={isDone ? 'Completed' : 'Pending'}
-                                    className={`p-1 rounded border ${
+                                    className={`p-1 rounded border disabled:opacity-40 ${
                                       isDone
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                         : 'bg-white text-slate-400 border-slate-200'

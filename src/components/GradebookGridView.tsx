@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Download, FileSpreadsheet, Send, CheckCircle2, Clock } from 'lucide-react';
+import { Download, FileSpreadsheet, Send, CheckCircle2, Clock, FileDown } from 'lucide-react';
 import type { AppState } from '../types';
 import { computeStudentAssignmentEvaluation, round2 } from '../../shared/grading.js';
+import { exportStudentReportCardPdf } from '../utils/reportCardPdf';
 
 interface GradebookGridViewProps {
   appState: AppState;
@@ -171,6 +172,7 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
                   })}
                   <th className="px-4 py-3 text-right min-w-[100px]">Average</th>
                   <th className="px-4 py-3 text-right min-w-[110px]">Total</th>
+                  <th className="px-3 py-3 text-right min-w-[70px]">Report</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -193,6 +195,7 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
                   })}
                   <td className="px-4 py-2.5 text-right font-mono">—</td>
                   <td className="px-4 py-2.5 text-right font-mono">—</td>
+                  <td className="px-3 py-2.5 text-right font-mono">—</td>
                 </tr>
 
                 {classStudents.map((student) => {
@@ -213,7 +216,8 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
                         const ev = evalLookup.get(`${asgn.id}::${student.id}`);
                         const res = computeStudentAssignmentEvaluation(asgn, ev);
                         rowSum += res.weightedTotal;
-                        const hasScores = res.completedCount > 0;
+                        const isAbsent = Boolean(ev?.absent);
+                        const hasScores = isAbsent || res.completedCount > 0;
                         const isDraft = Boolean(hasScores && ev && ev.returned === false);
                         return (
                           <td key={asgn.id} className="px-3 py-2.5 text-center">
@@ -222,20 +226,28 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
                               onClick={() => tm && onReviewTeam(tm.id, asgn.id)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded font-mono tabular-nums hover:bg-slate-100 transition-colors"
                               title={
-                                isDraft
+                                isAbsent
+                                  ? 'Absent (excluded from split)'
+                                  : isDraft
                                   ? 'Draft marks (click Return to release to student)'
                                   : hasScores
                                   ? 'Returned marks'
                                   : 'Not graded yet'
                               }
                             >
-                              <span
-                                className={
-                                  hasScores ? 'font-semibold text-slate-900' : 'text-slate-400'
-                                }
-                              >
-                                {hasScores ? res.weightedTotal : '—'}
-                              </span>
+                              {isAbsent ? (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded">
+                                  ABS
+                                </span>
+                              ) : (
+                                <span
+                                  className={
+                                    hasScores ? 'font-semibold text-slate-900' : 'text-slate-400'
+                                  }
+                                >
+                                  {hasScores ? res.weightedTotal : '—'}
+                                </span>
+                              )}
                               {ev &&
                                 hasScores &&
                                 (isDraft ? (
@@ -252,6 +264,17 @@ export const GradebookGridView: React.FC<GradebookGridViewProps> = ({
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {round2(rowSum)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => exportStudentReportCardPdf(appState, student.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium border border-slate-200 rounded bg-white hover:bg-slate-100 text-slate-700"
+                          title={`Download report card PDF for ${student.name}`}
+                        >
+                          <FileDown className="w-3 h-3" />
+                          <span>PDF</span>
+                        </button>
                       </td>
                     </tr>
                   );

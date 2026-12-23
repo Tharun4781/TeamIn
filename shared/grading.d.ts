@@ -14,6 +14,7 @@ export interface StudentAssignmentEvalResult {
   completedCount: number;
   totalInstants: number;
   status: 'pending' | 'in_progress' | 'completed';
+  absent?: boolean;
   breakdown: InstantBreakdownItem[];
 }
 
@@ -85,9 +86,73 @@ export function buildTeamOverallScoreDistribution(
   assignment: any,
   memberIds: string[],
   overallScore: number,
-  mode?: 'split' | 'same'
+  mode?: 'split' | 'same',
+  absentMemberIds?: string[]
 ): {
   perStudentScore: number;
+  presentCount: number;
+  absentCount: number;
   expectedTeamTotal: number;
   memberScoresById: Record<string, Record<string, { marks: number; completed: boolean }>>;
+  absentMemberIds: string[];
+};
+export function computeJuryAverageScores(
+  assignment: any,
+  evaluatorScoresMap: any
+): {
+  scores: Record<string, { marks: number | null; completed: boolean }>;
+  evaluatorCount: number;
+  hasScores: boolean;
+};
+export function computeAssignmentAnalytics(
+  assignment: any,
+  teams: any[],
+  students: any[],
+  submissions: any[],
+  evaluations: any[]
+): {
+  totalStudents: number;
+  gradedStudents: number;
+  absentCount: number;
+  returnedCount: number;
+  draftCount: number;
+  averageScore: number;
+  medianScore: number;
+  highestScore: number;
+  lowestScore: number;
+  histogram: Array<{ label: string; min: number; max: number; count: number }>;
+  criterionStats: Array<{
+    instantId: string;
+    name: string;
+    maxMarks: number;
+    weightage: number;
+    sumMarks: number;
+    gradedCount: number;
+    avgMarks: number;
+    avgPercent: number;
+  }>;
+  bottleneck: {
+    instantId: string;
+    name: string;
+    maxMarks: number;
+    weightage: number;
+    avgMarks: number;
+    avgPercent: number;
+  } | null;
+  onTimeTeams: number;
+  lateTeams: number;
+  missingTeams: number;
+  gradedTeams: number;
+  totalTeams: number;
+  teamRows: Array<{
+    team: any;
+    dueStatus: string;
+    approvedCount: number;
+    teamTotal: number;
+    maxPossibleTeamScore: number;
+    averageMemberScore: number;
+    memberCount: number;
+    completedMembersCount: number;
+    absentMembersCount: number;
+  }>;
 };

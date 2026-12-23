@@ -23,6 +23,7 @@ import {
   FileSpreadsheet,
   CopyPlus,
   Archive,
+  BarChart3,
 } from 'lucide-react';
 import type {
   Announcement,
@@ -51,7 +52,9 @@ import { NotificationBell } from './components/NotificationBell';
 import { GradebookGridView } from './components/GradebookGridView';
 import { CalendarTodoView } from './components/CalendarTodoView';
 import { ClassWorkspaceView } from './components/ClassWorkspaceView';
+import { AnalyticsAuditView } from './components/AnalyticsAuditView';
 import { AcademicAssistantPanel } from './components/AcademicAssistantPanel';
+import { exportStudentReportCardPdf } from './utils/reportCardPdf';
 import {
   ClassModal,
   PdfExportModal,
@@ -102,6 +105,7 @@ export function App() {
     | 'assignments'
     | 'calendar'
     | 'gradebook'
+    | 'analytics'
     | 'roster'
     | 'team-profile'
     | 'evaluate'
@@ -577,13 +581,40 @@ export function App() {
 
   const handleSaveBulkEvaluations = async (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
-    options?: { silent?: boolean }
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
+    options?: { silent?: boolean; actionLabel?: string }
   ) => {
-    await apiPost('/api/evaluations/bulk', { assignmentId, records });
+    await apiPost('/api/evaluations/bulk', {
+      assignmentId,
+      records,
+      actionLabel: options?.actionLabel,
+    });
     if (!options?.silent) {
       showToast('Marks Saved', `Recorded evaluation scores for ${records.length} student(s).`);
     }
+  };
+
+  const handleSaveJuryEvaluations = async (
+    assignmentId: string,
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
+    options?: { silent?: boolean }
+  ) => {
+    await apiPost('/api/evaluations/jury', {
+      assignmentId,
+      records,
+      autoApplyAverage: true,
+    });
+    if (!options?.silent) {
+      showToast('Jury Score Saved', `Saved your independent jury marks and updated panel average.`);
+    }
+  };
+
+  const handleApplyJuryAverage = async (assignmentId: string, teamId?: string) => {
+    const res = await apiPost('/api/evaluations/jury/apply-average', { assignmentId, teamId });
+    showToast(
+      'Panel Average Applied',
+      `Applied jury average to ${Number(res?.appliedCount || 0)} student record(s).`
+    );
   };
 
   const handlePostAdminComment = async (payload: {
@@ -923,6 +954,19 @@ export function App() {
 
               <button
                 type="button"
+                onClick={() => setTeacherView('analytics')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                  teacherView === 'analytics'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Analytics</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setTeacherView('roster')}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
                   teacherView === 'roster'
@@ -1021,6 +1065,18 @@ export function App() {
             appState={appState}
             onReviewTeam={(teamId, asgnId) => openReviewDrawer(teamId, asgnId)}
             onReturnGrades={handleReturnGrades}
+          />
+        ) : teacherView === 'analytics' ? (
+          /* TEACHER: ANALYTICS, BOTTLENECKS, JURY CONSENSUS & AUDIT LOG */
+          <AnalyticsAuditView
+            appState={appState}
+            onReviewTeam={(teamId, asgnId) => openReviewDrawer(teamId, asgnId)}
+            onApplyJuryAverage={handleApplyJuryAverage}
+            onAddJuryAccount={() => {
+              setUserToEdit(null);
+              setUserModalInitialRole('teacher');
+              setIsUserModalOpen(true);
+            }}
           />
         ) : teacherView === 'evaluate' && activeEvaluateAssignment ? (
           /* TEACHER: MULTI-INSTANT ASSIGNMENT MATRIX GRADER */
@@ -1459,7 +1515,7 @@ export function App() {
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-md"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>Add Faculty Admin</span>
+                  <span>Add Faculty / Jury</span>
                 </button>
               </div>
             </div>
@@ -1553,7 +1609,16 @@ export function App() {
                                 <span className="text-slate-400 italic">Unassigned</span>
                               )}
                             </td>
-                            <td className="px-5 py-2.5 text-right">
+                            <td className="px-5 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={() => exportStudentReportCardPdf(appState, student.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-slate-200 rounded hover:bg-slate-100 text-slate-700"
+                                title={`Download Student Report Card PDF for ${student.name}`}
+                              >
+                                <FileDown className="w-3 h-3" />
+                                <span>PDF</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1985,6 +2050,7 @@ export function App() {
             key={`${reviewTarget.teamId}::${reviewTarget.assignmentId}`}
             team={teamMap.get(reviewTarget.teamId)!}
             assignment={assignmentMap.get(reviewTarget.assignmentId)!}
+            currentUser={currentUser}
             teamQueue={appState.teams.filter(
               (t) => t.classId === assignmentMap.get(reviewTarget.assignmentId)!.classId
             )}
@@ -2000,6 +2066,8 @@ export function App() {
             }}
             onReturnTeamGrades={(asgnId, tmId) => handleReturnGrades(asgnId, undefined, tmId)}
             onSaveBulkEvaluations={handleSaveBulkEvaluations}
+            onSaveJuryEvaluations={handleSaveJuryEvaluations}
+            onApplyJuryAverage={handleApplyJuryAverage}
             onPostAdminComment={handlePostAdminComment}
             onDeleteAdminComment={handleDeleteAdminComment}
             onAddCommentBank={handleAddCommentBank}

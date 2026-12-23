@@ -155,6 +155,14 @@ export interface InstantScoreEntry {
   evaluatedBy?: string;
 }
 
+export interface EvaluatorScoreEntry {
+  evaluatorId: string;
+  evaluatorName: string;
+  scores: Record<string, InstantScoreEntry>;
+  absent?: boolean;
+  updatedAt: string;
+}
+
 export interface EvaluationRecord {
   id: string; // `${assignmentId}::${studentId}`
   assignmentId: string;
@@ -162,10 +170,38 @@ export interface EvaluationRecord {
   teamId: string | null;
   studentId: string;
   scores: Record<string, InstantScoreEntry>;
+  absent?: boolean;
+  evaluatorScores?: Record<string, EvaluatorScoreEntry>;
   adminRemark?: string;
   returned?: boolean;
   returnedAt?: string | null;
   updatedAt: string;
+}
+
+export type AuditAction =
+  | 'score_updated'
+  | 'jury_score_saved'
+  | 'jury_averaged'
+  | 'marked_absent'
+  | 'marked_present'
+  | 'grades_returned'
+  | 'split_applied';
+
+export interface AuditLogEntry {
+  id: string;
+  assignmentId: string;
+  assignmentTitle?: string;
+  classId?: string;
+  teamId?: string | null;
+  studentId: string;
+  studentName: string;
+  actorId: string;
+  actorName: string;
+  action: AuditAction;
+  previousTotal: number | null;
+  newTotal: number | null;
+  details: string;
+  createdAt: string;
 }
 
 export interface AdminComment {
@@ -190,6 +226,7 @@ export interface AppState {
   notifications: AppNotification[];
   submissions: Submission[];
   evaluations: EvaluationRecord[];
+  auditLog?: AuditLogEntry[];
   adminComments: AdminComment[];
   teamTotals?: Record<string, { teamTotal: number; maxPossibleTeamScore: number; memberCount: number }>;
 }

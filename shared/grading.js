@@ -35,6 +35,28 @@ export function getAssignmentTotalRawMax(assignment) {
 export function computeStudentAssignmentEvaluation(assignment, evaluationRecord) {
   const instants = Array.isArray(assignment?.instants) ? assignment.instants : [];
   const scoresMap = evaluationRecord?.scores || {};
+  const isAbsent = Boolean(evaluationRecord?.absent);
+
+  if (isAbsent) {
+    const breakdown = instants.map((inst) => ({
+      instantId: inst.id,
+      instantName: inst.name,
+      maxMarks: Math.max(0.01, Number(inst.maxMarks) || 10),
+      weightage: Math.max(0, Number(inst.weightage) || 0),
+      marks: 0,
+      completed: true,
+      weightedScore: 0,
+    }));
+    return {
+      weightedTotal: 0,
+      rawTotal: 0,
+      completedCount: instants.length,
+      totalInstants: instants.length,
+      status: 'completed',
+      absent: true,
+      breakdown,
+    };
+  }
 
   let weightedTotal = 0;
   let rawTotal = 0;
@@ -89,6 +111,7 @@ export function computeStudentAssignmentEvaluation(assignment, evaluationRecord)
     completedCount,
     totalInstants,
     status,
+    absent: false,
     breakdown,
   };
 }
@@ -323,18 +346,28 @@ export function buildTeamOverallScoreDistribution(
   assignment,
   memberIds,
   overallScore,
-  mode = 'split'
+  mode = 'split',
+  absentMemberIds = []
 ) {
   const safeIds = Array.isArray(memberIds) ? memberIds.map(String) : [];
+  const absentSet = new Set((absentMemberIds || []).map(String));
+  const presentIds = safeIds.filter((id) => !absentSet.has(id));
   const instants = Array.isArray(assignment?.instants) ? assignment.instants : [];
   const num = Number(overallScore);
 
-  if (safeIds.length === 0 || instants.length === 0 || !Number.isFinite(num)) {
-    return { perStudentScore: 0, expectedTeamTotal: 0, memberScoresById: {} };
+  if (safeIds.length === 0 || presentIds.length === 0 || instants.length === 0 || !Number.isFinite(num)) {
+    return {
+      perStudentScore: 0,
+      presentCount: presentIds.length,
+      absentCount: safeIds.length - presentIds.length,
+      expectedTeamTotal: 0,
+      memberScoresById: {},
+      absentMemberIds: Array.from(absentSet),
+    };
   }
 
   const clamped = round2(Math.max(0, Math.min(100, num)));
-  const perStudentScore = mode === 'same' ? clamped : round2(clamped / safeIds.length);
+  const perStudentScore = mode === 'same' ? clamped : round2(clamped / presentIds.length);
   const totalWeightage = getAssignmentTotalWeightage(assignment) || 100;
   const ratio = Math.max(0, Math.min(1, perStudentScore / totalWeightage));
 
@@ -348,7 +381,7 @@ export function buildTeamOverallScoreDistribution(
   }
 
   const memberScoresById = {};
-  for (const studentId of safeIds) {
+  for (const studentId of presentIds) {
     const copy = {};
     for (const [instId, entry] of Object.entries(templateScores)) {
       copy[instId] = { ...entry };
@@ -358,7 +391,213 @@ export function buildTeamOverallScoreDistribution(
 
   return {
     perStudentScore,
-    expectedTeamTotal: round2(perStudentScore * safeIds.length),
+    presentCount: presentIds.length,
+    absentCount: safeIds.length - presentIds.length,
+    expectedTeamTotal: round2(perStudentScore * presentIds.length),
     memberScoresById,
+    absentMemberIds: safeIds.filter((id) => absentSet.has(id)),
+  };
+}
+
+/**
+ * Averages marks across multiple independent jury / co-evaluator score maps.
+ * Returns { scores, evaluatorCount, hasScores }.
+ */
+export function computeJuryAverageScores(assignment, evaluatorScoresMap) {
+  const instants = Array.isArray(assignment?.instants) ? assignment.instants : [];
+  const entries = Object.values(evaluatorScoresMap || {}).filter(
+    (e) => e && typeof e === 'object' && e.scores && !e.absent
+  );
+  const result = {};
+  let hasScores = false;
+
+  for (const inst of instants) {
+    const maxMarks = Math.max(0.01, Number(inst.maxMarks) || 10);
+    const nums = [];
+    for (const entry of entries) {
+      const cell = entry.scores[inst.id];
+      if (
+        cell &&
+        cell.marks !== null &&
+        cell.marks !== undefined &&
+        cell.marks !== '' &&
+        Number.isFinite(Number(cell.marks))
+      ) {
+        nums.push(Math.max(0, Math.min(maxMarks, Number(cell.marks))));
+      }
+    }
+    if (nums.length > 0) {
+      hasScores = true;
+      result[inst.id] = {
+        marks: round2(nums.reduce((a, b) => a + b, 0) / nums.length),
+        completed: true,
+      };
+    } else {
+      result[inst.id] = { marks: null, completed: false };
+    }
+  }
+
+  return {
+    scores: result,
+    evaluatorCount: entries.length,
+    hasScores,
+  };
+}
+
+/**
+ * Computes rich teacher-only analytics & rubric bottlenecks for one assignment.
+ */
+export function computeAssignmentAnalytics(assignment, teams, students, submissions, evaluations) {
+  const safeTeams = Array.isArray(teams)
+    ? teams.filter((t) => t.classId === assignment.classId)
+    : [];
+  const safeStudents = Array.isArray(students)
+    ? students.filter((u) => u.role === 'student' && u.classId === assignment.classId)
+    : [];
+  const evalByStudent = new Map();
+  (evaluations || []).forEach((ev) => {
+    if (ev.assignmentId === assignment.id) evalByStudent.set(ev.studentId, ev);
+  });
+
+  const buckets = [
+    { label: '0–19', min: 0, max: 19.99, count: 0 },
+    { label: '20–39', min: 20, max: 39.99, count: 0 },
+    { label: '40–59', min: 40, max: 59.99, count: 0 },
+    { label: '60–79', min: 60, max: 79.99, count: 0 },
+    { label: '80–100', min: 80, max: 100.01, count: 0 },
+  ];
+
+  const gradedTotals = [];
+  let absentCount = 0;
+  let returnedCount = 0;
+  let draftCount = 0;
+
+  const criterionStats = (assignment.instants || []).map((inst) => ({
+    instantId: inst.id,
+    name: inst.name,
+    maxMarks: Math.max(0.01, Number(inst.maxMarks) || 10),
+    weightage: Number(inst.weightage) || 0,
+    sumMarks: 0,
+    gradedCount: 0,
+    avgMarks: 0,
+    avgPercent: 0,
+  }));
+  const critMap = new Map(criterionStats.map((c) => [c.instantId, c]));
+
+  for (const s of safeStudents) {
+    const ev = evalByStudent.get(s.id);
+    if (ev?.absent) {
+      absentCount += 1;
+      continue;
+    }
+    const res = computeStudentAssignmentEvaluation(assignment, ev);
+    if (res.completedCount === 0) continue;
+
+    gradedTotals.push(res.weightedTotal);
+    if (ev?.returned === false) draftCount += 1;
+    else if (ev) returnedCount += 1;
+
+    for (const b of buckets) {
+      if (res.weightedTotal >= b.min && res.weightedTotal <= b.max) {
+        b.count += 1;
+        break;
+      }
+    }
+
+    for (const br of res.breakdown) {
+      if (br.marks !== null) {
+        const cs = critMap.get(br.instantId);
+        if (cs) {
+          cs.sumMarks += br.marks;
+          cs.gradedCount += 1;
+        }
+      }
+    }
+  }
+
+  for (const cs of criterionStats) {
+    if (cs.gradedCount > 0) {
+      cs.avgMarks = round2(cs.sumMarks / cs.gradedCount);
+      cs.avgPercent = round2((cs.avgMarks / cs.maxMarks) * 100);
+    }
+  }
+
+  const scoredCriteria = criterionStats.filter((c) => c.gradedCount > 0);
+  const bottleneck =
+    scoredCriteria.length > 0
+      ? [...scoredCriteria].sort((a, b) => a.avgPercent - b.avgPercent)[0]
+      : null;
+
+  const sortedTotals = [...gradedTotals].sort((a, b) => a - b);
+  const averageScore =
+    sortedTotals.length > 0
+      ? round2(sortedTotals.reduce((a, b) => a + b, 0) / sortedTotals.length)
+      : 0;
+  const medianScore =
+    sortedTotals.length === 0
+      ? 0
+      : sortedTotals.length % 2 === 1
+      ? sortedTotals[Math.floor(sortedTotals.length / 2)]
+      : round2(
+          (sortedTotals[sortedTotals.length / 2 - 1] + sortedTotals[sortedTotals.length / 2]) / 2
+        );
+  const highestScore = sortedTotals.length > 0 ? sortedTotals[sortedTotals.length - 1] : 0;
+  const lowestScore = sortedTotals.length > 0 ? sortedTotals[0] : 0;
+
+  let onTimeTeams = 0;
+  let lateTeams = 0;
+  let missingTeams = 0;
+  let gradedTeams = 0;
+
+  const teamRows = safeTeams.map((team) => {
+    const members = safeStudents.filter((u) => u.teamId === team.id);
+    const evalRes = computeTeamAssignmentEvaluation(team, members, assignment, evaluations);
+    const approvedSubs = (submissions || []).filter(
+      (sub) =>
+        sub.assignmentId === assignment.id &&
+        sub.teamId === team.id &&
+        sub.approvalStatus !== 'pending_approval' &&
+        sub.approvalStatus !== 'rejected'
+    );
+    const dueStatus = getSubmissionDueStatus(assignment, approvedSubs);
+    if (dueStatus === 'turned_in_on_time') onTimeTeams += 1;
+    else if (dueStatus === 'turned_in_late') lateTeams += 1;
+    else missingTeams += 1;
+    if (members.length > 0 && evalRes.completedMembersCount === members.length) gradedTeams += 1;
+
+    return {
+      team,
+      dueStatus,
+      approvedCount: approvedSubs.length,
+      teamTotal: evalRes.teamTotal,
+      maxPossibleTeamScore: evalRes.maxPossibleTeamScore,
+      averageMemberScore: evalRes.averageMemberScore,
+      memberCount: members.length,
+      completedMembersCount: evalRes.completedMembersCount,
+      absentMembersCount: members.filter((m) => evalByStudent.get(m.id)?.absent).length,
+    };
+  });
+
+  teamRows.sort((a, b) => b.teamTotal - a.teamTotal);
+
+  return {
+    totalStudents: safeStudents.length,
+    gradedStudents: gradedTotals.length,
+    absentCount,
+    returnedCount,
+    draftCount,
+    averageScore,
+    medianScore,
+    highestScore,
+    lowestScore,
+    histogram: buckets,
+    criterionStats,
+    bottleneck,
+    onTimeTeams,
+    lateTeams,
+    missingTeams,
+    gradedTeams,
+    totalTeams: safeTeams.length,
+    teamRows,
   };
 }

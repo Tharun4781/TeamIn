@@ -437,6 +437,9 @@ export function normalizeDatabase(raw) {
   // Evaluations
   const evaluations = Array.isArray(safe.evaluations) ? safe.evaluations : [];
 
+  // Faculty evaluation audit trail (teacher-only, capped at 500 recent events)
+  const auditLog = Array.isArray(safe.auditLog) ? safe.auditLog.slice(0, 500) : [];
+
   // Admin comments (strictly only teacher comments preserved)
   const teacherIds = new Set(users.filter((u) => u.role === 'teacher').map((u) => u.id));
   const adminComments = Array.isArray(safe.adminComments)
@@ -455,6 +458,7 @@ export function normalizeDatabase(raw) {
     notifications,
     submissions,
     evaluations,
+    auditLog,
     adminComments,
   };
 }
@@ -534,6 +538,7 @@ export function sanitizeDbForUser(db, requesterId) {
       questionResponses: db.questionResponses || [],
       commentBank: db.commentBank || [],
       notifications: teacherNotifications,
+      auditLog: db.auditLog || [],
       submissions: db.submissions.map((s) => enrichSubmissionWithApproval(s, db.users, true)),
     };
   }
@@ -599,9 +604,11 @@ export function sanitizeDbForUser(db, requesterId) {
     .map((s) => enrichSubmissionWithApproval(s, db.users, false));
   const visibleSubIds = new Set(visibleSubmissions.map((s) => s.id));
 
-  // Students only see RETURNED evaluations (draft marks stay private until faculty clicks Return Grades)
+  // Students only see RETURNED evaluations (draft marks, private jury breakdowns & audit logs stay hidden)
   const returnedEvaluations = db.evaluations.filter((e) => e.returned !== false);
-  const visibleEvaluations = returnedEvaluations.filter((e) => e.studentId === requester.id);
+  const visibleEvaluations = returnedEvaluations
+    .filter((e) => e.studentId === requester.id)
+    .map(({ evaluatorScores: _ignored, ...rest }) => rest);
   const teamTotals = {};
   if (studentTeamId) {
     const teamObj = db.teams.find((t) => t.id === studentTeamId);
@@ -638,6 +645,7 @@ export function sanitizeDbForUser(db, requesterId) {
     notifications: visibleNotifications,
     submissions: visibleSubmissions,
     evaluations: visibleEvaluations,
+    auditLog: [],
     adminComments: visibleComments,
     teamTotals,
   };

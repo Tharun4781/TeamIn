@@ -7,9 +7,11 @@ import {
   Send,
   Trash2,
   ClipboardList,
+  FileDown,
 } from 'lucide-react';
 import type { AppState, Team } from '../types';
 import { computeTeamCumulativeSummary } from '../../shared/grading.js';
+import { exportTeamReportCardPdf } from '../utils/reportCardPdf';
 import { SubmissionPostCard } from './SubmissionPostCard';
 
 interface TeamProfileViewProps {
@@ -135,6 +137,15 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                 <span className="text-xs font-normal text-slate-500"> / {cumulative.maxPossible}</span>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => exportTeamReportCardPdf(appState, team.id)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 rounded-md text-slate-800"
+              title="Download official signature-ready Team Report Card PDF"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Team PDF</span>
+            </button>
             <button
               type="button"
               onClick={() => onEditTeam(team)}

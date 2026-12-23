@@ -9,8 +9,8 @@ interface UseEvaluationAutoSaveParams {
   fallbackStudentIds: string[];
   onSaveBulkEvaluations: (
     assignmentId: string,
-    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry> }>,
-    options?: { silent?: boolean }
+    records: Array<{ studentId: string; scores: Record<string, InstantScoreEntry>; absent?: boolean }>,
+    options?: { silent?: boolean; actionLabel?: string }
   ) => Promise<void>;
 }
 
@@ -100,7 +100,8 @@ export function useEvaluationAutoSave({
     async function performFlush({
       silent = true,
       forceAll = false,
-    }: { silent?: boolean; forceAll?: boolean } = {}) {
+      actionLabel,
+    }: { silent?: boolean; forceAll?: boolean; actionLabel?: string } = {}) {
       if (inFlightSaveRef.current) {
         queuedSaveRef.current = true;
         return;
@@ -129,7 +130,7 @@ export function useEvaluationAutoSave({
       setSaveErrorMsg('');
 
       try {
-        await onSaveBulkEvaluations(assignmentId, records, { silent });
+        await onSaveBulkEvaluations(assignmentId, records, { silent, actionLabel });
 
         const remaining: Record<string, Record<string, InstantScoreEntry>> = {};
         for (const [sid, entries] of Object.entries(localEditsRef.current)) {
@@ -303,8 +304,10 @@ export function useEvaluationAutoSave({
       setAutoSaveState('pending');
       setSaveErrorMsg('');
       setEditRevision((v) => v + 1);
+      // Tag next flush gently so audit log records split_applied
+      void flushEvaluations({ silent: true, actionLabel: 'split_applied' });
     },
-    [buildLatestEffectiveScores]
+    [buildLatestEffectiveScores, flushEvaluations]
   );
 
   const flushIfDirty = async () => {

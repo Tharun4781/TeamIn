@@ -14,11 +14,25 @@ import {
 } from './aiAssistant.js';
 import {
   computeAssignmentDueDateTime,
+  computeJuryAverageScores,
+  computeStudentAssignmentEvaluation,
   computeSubmissionApprovalState,
   generateJoinCode,
   getAssignmentTotalWeightage,
   isSubmissionLocked,
 } from '../shared/grading.js';
+
+function appendAuditLog(db, entry) {
+  if (!Array.isArray(db.auditLog)) db.auditLog = [];
+  db.auditLog.unshift({
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    ...entry,
+  });
+  if (db.auditLog.length > 500) {
+    db.auditLog = db.auditLog.slice(0, 500);
+  }
+}
 import {
   fetchGDriveMediaStream,
   finalizeDirectUpload,
@@ -1166,13 +1180,27 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
         teamId: student.teamId || null,
         studentId: student.id,
         scores: {},
+        absent: false,
+        evaluatorScores: {},
         adminRemark: '',
         updatedAt: nowIso,
       };
+      const prevEvalResult = computeStudentAssignmentEvaluation(assignment, existing);
+      const prevAbsent = Boolean(existing.absent);
+      const nextAbsent =
+        rec.absent !== undefined ? Boolean(rec.absent) : prevAbsent;
 
       const sanitizedScores = { ...(existing.scores || {}) };
       let scoresChanged = false;
-      if (rec.scores && typeof rec.scores === 'object') {
+      if (nextAbsent) {
+        for (const inst of assignment.instants) {
+          const prevEntry = existing.scores?.[inst.id];
+          if (prevEntry && (prevEntry.marks !== null || prevEntry.completed)) {
+            scoresChanged = true;
+          }
+          sanitizedScores[inst.id] = { marks: null, completed: false };
+        }
+      } else if (rec.scores && typeof rec.scores === 'object') {
         for (const [instantId, scoreObj] of Object.entries(rec.scores)) {
           const instDef = instantMap.get(instantId);
           if (!instDef || !scoreObj || typeof scoreObj !== 'object') continue;
@@ -1204,9 +1232,12 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
         }
       }
 
-      const hasScoredEntry = Object.values(sanitizedScores).some(
-        (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
-      );
+      const absentChanged = nextAbsent !== prevAbsent;
+      const hasScoredEntry =
+        nextAbsent ||
+        Object.values(sanitizedScores).some(
+          (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
+        );
       const explicitReturned =
         rec.returned !== undefined
           ? Boolean(rec.returned)
@@ -1216,16 +1247,17 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       const nextReturned =
         explicitReturned !== undefined
           ? explicitReturned
-          : !hasScoredEntry || scoresChanged
+          : !hasScoredEntry || scoresChanged || absentChanged
           ? false
           : existing.returned !== undefined
           ? existing.returned
           : false;
 
-      evalMap.set(evalId, {
+      const updatedRecord = {
         ...existing,
         teamId: student.teamId || existing.teamId || null,
         scores: sanitizedScores,
+        absent: nextAbsent,
         adminRemark: rec.adminRemark !== undefined ? String(rec.adminRemark).trim() : existing.adminRemark,
         returned: nextReturned,
         returnedAt:
@@ -1235,6 +1267,185 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
             ? existing.returnedAt || null
             : null,
         updatedAt: nowIso,
+      };
+      evalMap.set(evalId, updatedRecord);
+
+      if (absentChanged || scoresChanged) {
+        const nextEvalResult = computeStudentAssignmentEvaluation(assignment, updatedRecord);
+        const action = absentChanged
+          ? nextAbsent
+            ? 'marked_absent'
+            : 'marked_present'
+          : body.actionLabel === 'split_applied'
+          ? 'split_applied'
+          : 'score_updated';
+        appendAuditLog(db, {
+          assignmentId: assignment.id,
+          assignmentTitle: assignment.title,
+          classId: assignment.classId,
+          teamId: student.teamId || null,
+          studentId: student.id,
+          studentName: student.name,
+          actorId: requester.id,
+          actorName: requester.name,
+          action,
+          previousTotal: prevEvalResult.completedCount > 0 || prevAbsent ? prevEvalResult.weightedTotal : null,
+          newTotal: nextEvalResult.completedCount > 0 || nextAbsent ? nextEvalResult.weightedTotal : null,
+          details: absentChanged
+            ? nextAbsent
+              ? 'Marked Absent (excluded from Split ÷N)'
+              : 'Restored as Present'
+            : body.actionLabel === 'split_applied'
+            ? `Team score split applied (${nextEvalResult.weightedTotal}/100)`
+            : `Updated rubric mark (${nextEvalResult.weightedTotal}/100)`,
+        });
+      }
+    }
+
+    db.evaluations = Array.from(evalMap.values());
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
+    sendJson(res, 200, { success: true, count: records.length });
+    return true;
+  }
+
+  // 9b. MULTI-EVALUATOR / JURY PANEL SCORING (Teacher/Jury ONLY)
+  if (pathname === '/api/evaluations/jury' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty / jury evaluators can record panel marks.' });
+      return true;
+    }
+    const assignment = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!assignment) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+
+    const records = Array.isArray(body.records) ? body.records : [];
+    const autoApplyAverage = body.autoApplyAverage !== false;
+    const instantMap = new Map(assignment.instants.map((i) => [i.id, i]));
+    const evalMap = new Map(db.evaluations.map((e) => [e.id, e]));
+    const nowIso = new Date().toISOString();
+
+    for (const rec of records) {
+      const student = db.users.find((u) => u.id === String(rec.studentId) && u.role === 'student');
+      if (!student) continue;
+
+      const evalId = `${assignment.id}::${student.id}`;
+      const existing = evalMap.get(evalId) || {
+        id: evalId,
+        assignmentId: assignment.id,
+        classId: assignment.classId,
+        teamId: student.teamId || null,
+        studentId: student.id,
+        scores: {},
+        absent: false,
+        evaluatorScores: {},
+        adminRemark: '',
+        returned: false,
+        returnedAt: null,
+        updatedAt: nowIso,
+      };
+
+      const nextEvaluatorScores = { ...(existing.evaluatorScores || {}) };
+      const sanitizedJuryScores = {};
+      if (rec.scores && typeof rec.scores === 'object') {
+        for (const [instantId, scoreObj] of Object.entries(rec.scores)) {
+          const instDef = instantMap.get(instantId);
+          if (!instDef || !scoreObj || typeof scoreObj !== 'object') continue;
+          const rawVal = scoreObj.marks;
+          const hasNum =
+            rawVal !== null &&
+            rawVal !== undefined &&
+            rawVal !== '' &&
+            Number.isFinite(Number(rawVal));
+          const marks = hasNum
+            ? Math.max(0, Math.min(instDef.maxMarks, Number(rawVal)))
+            : null;
+          sanitizedJuryScores[instantId] = {
+            marks,
+            completed: Boolean(scoreObj.completed || marks !== null),
+            evaluatedAt: marks !== null ? nowIso : undefined,
+            evaluatedBy: marks !== null ? requester.id : undefined,
+          };
+        }
+      }
+
+      const hasAnyJuryMark = Object.values(sanitizedJuryScores).some((s) => s.marks !== null);
+      if (hasAnyJuryMark) {
+        nextEvaluatorScores[requester.id] = {
+          evaluatorId: requester.id,
+          evaluatorName: requester.name,
+          scores: sanitizedJuryScores,
+          absent: Boolean(rec.absent),
+          updatedAt: nowIso,
+        };
+      } else {
+        delete nextEvaluatorScores[requester.id];
+      }
+
+      const juryEvalSummary = computeStudentAssignmentEvaluation(assignment, {
+        scores: sanitizedJuryScores,
+      });
+      appendAuditLog(db, {
+        assignmentId: assignment.id,
+        assignmentTitle: assignment.title,
+        classId: assignment.classId,
+        teamId: student.teamId || null,
+        studentId: student.id,
+        studentName: student.name,
+        actorId: requester.id,
+        actorName: requester.name,
+        action: 'jury_score_saved',
+        previousTotal: null,
+        newTotal: hasAnyJuryMark ? juryEvalSummary.weightedTotal : null,
+        details: hasAnyJuryMark
+          ? `Jury mark saved by ${requester.name} (${juryEvalSummary.weightedTotal}/100)`
+          : `Cleared jury mark by ${requester.name}`,
+      });
+
+      let updatedScores = existing.scores || {};
+      let updatedReturned = existing.returned !== undefined ? existing.returned : false;
+      let updatedReturnedAt = existing.returnedAt || null;
+
+      if (autoApplyAverage && !existing.absent) {
+        const avgRes = computeJuryAverageScores(assignment, nextEvaluatorScores);
+        if (avgRes.hasScores) {
+          const prevRes = computeStudentAssignmentEvaluation(assignment, existing);
+          updatedScores = avgRes.scores;
+          const nextRes = computeStudentAssignmentEvaluation(assignment, { scores: updatedScores });
+          if (nextRes.weightedTotal !== prevRes.weightedTotal) {
+            updatedReturned = false;
+            updatedReturnedAt = null;
+          }
+          appendAuditLog(db, {
+            assignmentId: assignment.id,
+            assignmentTitle: assignment.title,
+            classId: assignment.classId,
+            teamId: student.teamId || null,
+            studentId: student.id,
+            studentName: student.name,
+            actorId: requester.id,
+            actorName: requester.name,
+            action: 'jury_averaged',
+            previousTotal: prevRes.completedCount > 0 ? prevRes.weightedTotal : null,
+            newTotal: nextRes.weightedTotal,
+            details: `Auto-averaged ${avgRes.evaluatorCount} judge(s) → ${nextRes.weightedTotal}/100`,
+          });
+        }
+      }
+
+      evalMap.set(evalId, {
+        ...existing,
+        teamId: student.teamId || existing.teamId || null,
+        evaluatorScores: nextEvaluatorScores,
+        scores: updatedScores,
+        returned: updatedReturned,
+        returnedAt: updatedReturnedAt,
+        updatedAt: nowIso,
       });
     }
 
@@ -1242,6 +1453,63 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
     await saveDb(db);
     broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
     sendJson(res, 200, { success: true, count: records.length });
+    return true;
+  }
+
+  // Apply Jury Panel Average across an assignment or specific team
+  if (pathname === '/api/evaluations/jury/apply-average' && method === 'POST') {
+    const body = await parseJsonBody(req);
+    const db = getDb();
+    const requester = getRequester(db, body.requesterId);
+    if (!requester || requester.role !== 'teacher') {
+      sendJson(res, 403, { error: 'Only faculty administrators can apply jury averages.' });
+      return true;
+    }
+    const assignment = db.assignments.find((a) => a.id === String(body.assignmentId));
+    if (!assignment) {
+      sendJson(res, 404, { error: 'Assignment not found.' });
+      return true;
+    }
+    const teamIdFilter = body.teamId ? String(body.teamId) : null;
+    const nowIso = new Date().toISOString();
+    let appliedCount = 0;
+
+    db.evaluations = db.evaluations.map((ev) => {
+      if (ev.assignmentId !== assignment.id) return ev;
+      if (teamIdFilter && ev.teamId !== teamIdFilter) return ev;
+      if (ev.absent) return ev;
+      const avgRes = computeJuryAverageScores(assignment, ev.evaluatorScores);
+      if (!avgRes.hasScores) return ev;
+      const prevRes = computeStudentAssignmentEvaluation(assignment, ev);
+      const nextRes = computeStudentAssignmentEvaluation(assignment, { scores: avgRes.scores });
+      const student = db.users.find((u) => u.id === ev.studentId);
+      appliedCount += 1;
+      appendAuditLog(db, {
+        assignmentId: assignment.id,
+        assignmentTitle: assignment.title,
+        classId: assignment.classId,
+        teamId: ev.teamId || null,
+        studentId: ev.studentId,
+        studentName: student?.name || ev.studentId,
+        actorId: requester.id,
+        actorName: requester.name,
+        action: 'jury_averaged',
+        previousTotal: prevRes.completedCount > 0 ? prevRes.weightedTotal : null,
+        newTotal: nextRes.weightedTotal,
+        details: `Applied average of ${avgRes.evaluatorCount} judge(s) → ${nextRes.weightedTotal}/100`,
+      });
+      return {
+        ...ev,
+        scores: avgRes.scores,
+        returned: nextRes.weightedTotal !== prevRes.weightedTotal ? false : ev.returned,
+        returnedAt: nextRes.weightedTotal !== prevRes.weightedTotal ? null : ev.returnedAt,
+        updatedAt: nowIso,
+      };
+    });
+
+    await saveDb(db);
+    broadcastEvent('STATE_CHANGED', { entity: 'evaluations' });
+    sendJson(res, 200, { success: true, appliedCount });
     return true;
   }
 
@@ -1270,11 +1538,31 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
       if (ev.assignmentId !== assignment.id) return ev;
       if (studentIdFilter && !studentIdFilter.has(ev.studentId)) return ev;
       if (teamIdFilter && ev.teamId !== teamIdFilter) return ev;
-      const hasScoredEntry = Object.values(ev.scores || {}).some(
-        (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
-      );
+      const hasScoredEntry =
+        Boolean(ev.absent) ||
+        Object.values(ev.scores || {}).some(
+          (s) => Boolean(s && (s.completed === true || (s.marks !== null && s.marks !== undefined)))
+        );
       if (!hasScoredEntry || ev.returned !== false) return ev;
+      const student = db.users.find((u) => u.id === ev.studentId);
+      const evalRes = computeStudentAssignmentEvaluation(assignment, ev);
       returnedStudents.push({ studentId: ev.studentId, teamId: ev.teamId || undefined });
+      appendAuditLog(db, {
+        assignmentId: assignment.id,
+        assignmentTitle: assignment.title,
+        classId: assignment.classId,
+        teamId: ev.teamId || null,
+        studentId: ev.studentId,
+        studentName: student?.name || ev.studentId,
+        actorId: requester.id,
+        actorName: requester.name,
+        action: 'grades_returned',
+        previousTotal: evalRes.weightedTotal,
+        newTotal: evalRes.weightedTotal,
+        details: ev.absent
+          ? 'Returned Absent record (0/100)'
+          : `Returned final grade (${evalRes.weightedTotal}/100)`,
+      });
       return { ...ev, returned: true, returnedAt: nowIso, updatedAt: nowIso };
     });
 

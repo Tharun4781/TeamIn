@@ -909,7 +909,11 @@ export const StudentDashboardView: React.FC<StudentDashboardViewProps> = ({
                                 Your Returned Score
                               </div>
                               <div className="text-base font-mono font-bold text-slate-900 tabular-nums">
-                                {myEval ? (
+                                {myEval?.absent ? (
+                                  <span className="text-xs font-sans font-semibold text-rose-700">
+                                    Absent (0 / 100)
+                                  </span>
+                                ) : myEval ? (
                                   <>
                                     {evalRes.weightedTotal}{' '}
                                     <span className="text-xs font-normal text-slate-500">/ 100</span>
