@@ -1018,6 +1018,7 @@ export async function handleApiRequest(req, res, parsedUrl, method, sseClients, 
 
       const headers = {
         'Content-Type': contentType,
+        'Content-Disposition': 'inline',
         'Access-Control-Allow-Origin': '*',
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'public, max-age=86400',

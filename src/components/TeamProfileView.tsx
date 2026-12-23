@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { AppState, Team } from '../types';
 import { computeTeamCumulativeSummary } from '../../shared/grading.js';
-import { MediaPreview } from './MediaPreview';
+import { SubmissionPostCard } from './SubmissionPostCard';
 
 interface TeamProfileViewProps {
   teamId: string;
@@ -244,141 +244,143 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
         )}
       </div>
 
-      {/* Submissions & Admin Comments Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <FileText className="w-4 h-4 text-slate-700" />
-              <span>Submitted Deliverables ({approvedSubmissions.length})</span>
-            </h2>
-            {pendingSubmissions.length > 0 && (
-              <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
-                {pendingSubmissions.length} Pending Teammate Permission
-              </span>
-            )}
-          </div>
-
-          {pendingSubmissions.map((sub) => {
-            const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
-            const sum = sub.approvalSummary;
-            return (
-              <div
-                key={sub.id}
-                className="border border-amber-200 bg-amber-50/60 rounded-md px-3.5 py-2.5 text-xs text-amber-900"
-              >
-                <div className="flex items-center justify-between gap-2 font-medium">
-                  <span>{asgn?.title || 'Assignment'} — Teammate Consensus in Progress</span>
-                  <span className="font-mono">
-                    {sum ? `${sum.approvedCount}/${sum.requiredCount} Accepted` : 'Pending'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-amber-800 mt-0.5">
-                  Deliverable is uploaded to Google Drive and remains hidden from faculty until all teammates accept it.
-                </p>
-              </div>
-            );
-          })}
-
-          {approvedSubmissions.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">No unanimously approved deliverables submitted by this team yet.</p>
-          ) : (
-            <div className="space-y-4">
-              {approvedSubmissions.map((sub) => {
-                const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
-                return (
-                  <div key={sub.id} className="border border-slate-200 rounded-md p-3.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-slate-900">{sub.title}</span>
-                      <span className="text-[11px] px-2 py-0.5 bg-slate-100 text-slate-700 rounded border border-slate-200">
-                        {asgn?.title || 'Assignment'}
-                      </span>
-                    </div>
-                    {sub.summary && <p className="text-xs text-slate-600">{sub.summary}</p>}
-                    {sub.attachments.map((att) => (
-                      <MediaPreview key={att.id} attachment={att} />
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
+      {/* Deliverable Posts (Full-Width Post View, Zero Forced Download) */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <FileText className="w-4 h-4 text-slate-700" />
+            <span>Submitted Deliverable Posts ({approvedSubmissions.length})</span>
+          </h2>
+          {pendingSubmissions.length > 0 && (
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+              {pendingSubmissions.length} Pending Teammate Permission
+            </span>
           )}
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm space-y-3 flex flex-col">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Official Faculty Remarks (Admin-Only)
-          </h2>
-          <p className="text-xs text-slate-500">
-            Comments posted here are visible to team members as read-only evaluator remarks. Students cannot reply or chat.
-          </p>
-
-          <div className="flex-1 space-y-2 max-h-72 overflow-y-auto">
-            {teamComments.length === 0 ? (
-              <p className="text-xs text-slate-400 italic py-4">No evaluator comments recorded yet.</p>
-            ) : (
-              teamComments.map((c) => {
-                const asgn = appState.assignments.find((a) => a.id === c.assignmentId);
-                return (
-                  <div key={c.id} className="border border-slate-200 rounded p-3 text-xs bg-slate-50 flex justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="font-semibold text-slate-900">{c.authorName}</span>
-                        {asgn && (
-                          <span className="text-[10px] px-1.5 py-0.5 bg-white border border-slate-200 rounded text-slate-600">
-                            {asgn.title}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-slate-700">{c.content}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteAdminComment(c.id)}
-                      className="text-slate-400 hover:text-rose-600 p-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="pt-2 border-t border-slate-200 space-y-2">
-            {classAssignments.length > 0 && (
-              <select
-                value={selectedCommentAsgnId}
-                onChange={(e) => setSelectedCommentAsgnId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
-              >
-                {classAssignments.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    Regarding: {a.title}
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleAddComment();
-                }}
-                placeholder="Enter official faculty feedback..."
-                className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
-              <button
-                type="button"
-                onClick={handleAddComment}
-                className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Post</span>
-              </button>
+        {pendingSubmissions.map((sub) => {
+          const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
+          const sum = sub.approvalSummary;
+          return (
+            <div
+              key={sub.id}
+              className="border border-amber-200 bg-amber-50/60 rounded-lg px-4 py-3 text-xs text-amber-900"
+            >
+              <div className="flex items-center justify-between gap-2 font-medium">
+                <span>{asgn?.title || 'Assignment'} — Teammate Consensus in Progress</span>
+                <span className="font-mono">
+                  {sum ? `${sum.approvedCount}/${sum.requiredCount} Accepted` : 'Pending'}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Deliverable is uploaded to Google Drive and remains hidden from faculty until all teammates accept it.
+              </p>
             </div>
+          );
+        })}
+
+        {approvedSubmissions.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-lg p-6 text-center text-xs text-slate-500">
+            No unanimously approved deliverables submitted by this team yet.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {approvedSubmissions.map((sub) => {
+              const asgn = appState.assignments.find((a) => a.id === sub.assignmentId);
+              const submitter = members.find((m) => m.id === sub.submittedBy);
+              const pa = cumulative.perAssignment.find((x) => x.assignment.id === sub.assignmentId);
+              const isGraded = Boolean(pa && pa.memberCount > 0 && pa.completedMembersCount === pa.memberCount);
+              return (
+                <SubmissionPostCard
+                  key={sub.id}
+                  submission={sub}
+                  team={team}
+                  classroom={cls}
+                  assignment={asgn}
+                  submitter={submitter}
+                  isGraded={isGraded}
+                  onEvaluateAssignment={onEvaluateAssignment}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Official Faculty Evaluator Remarks (Admin-Only) */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm space-y-3 flex flex-col">
+        <h2 className="text-sm font-semibold text-slate-900">
+          Official Faculty Remarks (Admin-Only)
+        </h2>
+        <p className="text-xs text-slate-500">
+          Comments posted here are visible to team members as read-only evaluator remarks. Students cannot reply or chat.
+        </p>
+
+        <div className="flex-1 space-y-2 max-h-72 overflow-y-auto">
+          {teamComments.length === 0 ? (
+            <p className="text-xs text-slate-400 italic py-4">No evaluator comments recorded yet.</p>
+          ) : (
+            teamComments.map((c) => {
+              const asgn = appState.assignments.find((a) => a.id === c.assignmentId);
+              return (
+                <div key={c.id} className="border border-slate-200 rounded p-3 text-xs bg-slate-50 flex justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="font-semibold text-slate-900">{c.authorName}</span>
+                      {asgn && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-white border border-slate-200 rounded text-slate-600">
+                          {asgn.title}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-700">{c.content}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteAdminComment(c.id)}
+                    className="text-slate-400 hover:text-rose-600 p-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 space-y-2">
+          {classAssignments.length > 0 && (
+            <select
+              value={selectedCommentAsgnId}
+              onChange={(e) => setSelectedCommentAsgnId(e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+            >
+              {classAssignments.map((a) => (
+                <option key={a.id} value={a.id}>
+                  Regarding: {a.title}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleAddComment();
+              }}
+              placeholder="Enter official faculty feedback..."
+              className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+            <button
+              type="button"
+              onClick={handleAddComment}
+              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Post</span>
+            </button>
           </div>
         </div>
       </div>

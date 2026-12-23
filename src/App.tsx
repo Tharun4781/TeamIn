@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   LayoutGrid,
   ClipboardList,
@@ -16,6 +16,9 @@ import {
   CheckCircle2,
   AlertCircle,
   BookOpen,
+  Inbox,
+  FileCheck2,
+  Clock,
 } from 'lucide-react';
 import type {
   AppState,
@@ -27,11 +30,15 @@ import type {
   ToastMessage,
   User,
 } from './types';
-import { computeTeamCumulativeSummary } from '../shared/grading.js';
+import {
+  computeTeamAssignmentEvaluation,
+  computeTeamCumulativeSummary,
+} from '../shared/grading.js';
 import { AssignmentModal } from './components/AssignmentModal';
 import { MatrixEvaluationView } from './components/MatrixEvaluationView';
 import { TeamProfileView } from './components/TeamProfileView';
 import { StudentDashboardView } from './components/StudentDashboardView';
+import { SubmissionPostCard } from './components/SubmissionPostCard';
 import { AcademicAssistantPanel } from './components/AcademicAssistantPanel';
 import {
   ClassModal,
@@ -73,11 +80,16 @@ export function App() {
 
   // Teacher Navigation & Filters (Zero Feed, Zero Chat, Zero Public Profiles)
   const [teacherView, setTeacherView] = useState<
-    'overview' | 'assignments' | 'roster' | 'team-profile' | 'evaluate'
+    'overview' | 'submissions' | 'assignments' | 'roster' | 'team-profile' | 'evaluate'
   >('overview');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
+  const [teamSubmissionFilter, setTeamSubmissionFilter] = useState<'ALL' | 'NEEDS_REVIEW' | 'SUBMITTED'>('ALL');
+  const [submissionsAsgnFilter, setSubmissionsAsgnFilter] = useState<string>('ALL');
+  const [submissionsOnlyUngraded, setSubmissionsOnlyUngraded] = useState<boolean>(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
+
+  const knownApprovedSubIdsRef = useRef<Set<string> | null>(null);
 
   // Modals & Drawers
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
@@ -117,6 +129,7 @@ export function App() {
           sessionStorage.removeItem(SESSION_KEY);
           setCurrentUser(null);
           setAppState(EMPTY_STATE);
+          knownApprovedSubIdsRef.current = null;
         }
         return;
       }
@@ -127,12 +140,36 @@ export function App() {
         setCurrentUser(updatedSelf);
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(updatedSelf));
       }
+
+      // Notify signed-in faculty immediately when a team completes all teammates' approval
+      if (updatedSelf?.role === 'teacher') {
+        const approvedNow = data.submissions.filter(
+          (s) => s.approvalStatus !== 'pending_approval' && s.approvalStatus !== 'rejected'
+        );
+        const approvedIdsNow = new Set(approvedNow.map((s) => s.id));
+        if (knownApprovedSubIdsRef.current === null) {
+          knownApprovedSubIdsRef.current = approvedIdsNow;
+        } else {
+          for (const sub of approvedNow) {
+            if (!knownApprovedSubIdsRef.current.has(sub.id)) {
+              const tm = data.teams.find((t) => t.id === sub.teamId);
+              const asgn = data.assignments.find((a) => a.id === sub.assignmentId);
+              showToast(
+                'New Team Submission Ready',
+                `${tm?.name || 'A team'} submitted "${sub.title}"${asgn ? ` (${asgn.title})` : ''} — all teammates approved.`,
+                'info'
+              );
+            }
+          }
+          knownApprovedSubIdsRef.current = approvedIdsNow;
+        }
+      }
     } catch {
       // ignore transient network errors
     } finally {
       setLoadingState(false);
     }
-  }, []);
+  }, [showToast]);
 
   // Load state & subscribe to SSE when signed in
   useEffect(() => {
@@ -193,6 +230,7 @@ export function App() {
 
   const handleLogout = () => {
     sessionStorage.removeItem(SESSION_KEY);
+    knownApprovedSubIdsRef.current = null;
     setCurrentUser(null);
     setAppState(EMPTY_STATE);
     setIsAssistantOpen(false);
@@ -444,11 +482,52 @@ export function App() {
   const facultyAdmins = appState.users.filter((u) => u.role === 'teacher');
   const classMap = new Map(appState.classes.map((c) => [c.id, c]));
   const teamMap = new Map(appState.teams.map((t) => [t.id, t]));
+  const assignmentMap = new Map(appState.assignments.map((a) => [a.id, a]));
+  const userMap = new Map(appState.users.map((u) => [u.id, u]));
 
-  const filteredTeams =
+  const isTeamAssignmentGraded = (teamId: string | null, assignmentId: string): boolean => {
+    if (!teamId) return false;
+    const teamObj = teamMap.get(teamId);
+    const asgnObj = assignmentMap.get(assignmentId);
+    if (!teamObj || !asgnObj || asgnObj.instants.length === 0) return false;
+    const members = students.filter((s) => s.teamId === teamId);
+    if (members.length === 0) return false;
+    const res = computeTeamAssignmentEvaluation(teamObj, members, asgnObj, appState.evaluations);
+    return res.completedMembersCount === res.memberCount;
+  };
+
+  const approvedSubmissions = [...appState.submissions]
+    .filter((s) => s.approvalStatus !== 'pending_approval' && s.approvalStatus !== 'rejected')
+    .sort(
+      (a, b) =>
+        new Date(b.approvedAt || b.submittedAt).getTime() -
+        new Date(a.approvedAt || a.submittedAt).getTime()
+    );
+  const pendingConsensusSubmissions = appState.submissions.filter(
+    (s) => s.approvalStatus === 'pending_approval' || s.approvalStatus === 'rejected'
+  );
+  const needsReviewSubmissions = approvedSubmissions.filter(
+    (s) => !isTeamAssignmentGraded(s.teamId, s.assignmentId)
+  );
+
+  const classFilteredTeams =
     selectedClassFilter === 'ALL'
       ? appState.teams
       : appState.teams.filter((t) => t.classId === selectedClassFilter);
+
+  const filteredTeams = classFilteredTeams.filter((team) => {
+    if (teamSubmissionFilter === 'ALL') return true;
+    const teamSubs = approvedSubmissions.filter((s) => s.teamId === team.id);
+    if (teamSubmissionFilter === 'SUBMITTED') return teamSubs.length > 0;
+    return teamSubs.some((s) => !isTeamAssignmentGraded(team.id, s.assignmentId));
+  });
+
+  const filteredSubmissionsFeed = approvedSubmissions.filter((sub) => {
+    if (selectedClassFilter !== 'ALL' && sub.classId !== selectedClassFilter) return false;
+    if (submissionsAsgnFilter !== 'ALL' && sub.assignmentId !== submissionsAsgnFilter) return false;
+    if (submissionsOnlyUngraded && isTeamAssignmentGraded(sub.teamId, sub.assignmentId)) return false;
+    return true;
+  });
 
   const filteredAssignments =
     selectedClassFilter === 'ALL'
@@ -498,6 +577,34 @@ export function App() {
                 >
                   <LayoutGrid className="w-3.5 h-3.5" />
                   <span>Teams & Classes</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTeacherView('submissions')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    teacherView === 'submissions'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>Submissions</span>
+                  {needsReviewSubmissions.length > 0 ? (
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white leading-none">
+                      {needsReviewSubmissions.length}
+                    </span>
+                  ) : approvedSubmissions.length > 0 ? (
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-mono rounded-full leading-none ${
+                        teacherView === 'submissions'
+                          ? 'bg-slate-700 text-white'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {approvedSubmissions.length}
+                    </span>
+                  ) : null}
                 </button>
 
                 <button
@@ -586,6 +693,20 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => setTeacherView('submissions')}
+              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap inline-flex items-center gap-1 ${
+                teacherView === 'submissions' ? 'bg-slate-900 text-white' : 'text-slate-600'
+              }`}
+            >
+              <span>Submissions</span>
+              {needsReviewSubmissions.length > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white leading-none">
+                  {needsReviewSubmissions.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setTeacherView('assignments')}
               className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap ${
                 teacherView === 'assignments' ? 'bg-slate-900 text-white' : 'text-slate-600'
@@ -655,6 +776,126 @@ export function App() {
             onPostAdminComment={handlePostAdminComment}
             onDeleteAdminComment={handleDeleteAdminComment}
           />
+        ) : teacherView === 'submissions' ? (
+          /* TEACHER: DELIVERABLE POSTS FEED (Approved Submissions Viewed Inline Like Posts) */
+          <div className="space-y-5">
+            <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 className="text-lg font-semibold text-slate-900">
+                  Team Deliverable Posts ({approvedSubmissions.length})
+                </h1>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Unanimously accepted deliverables appear here inline like formal posts — slides, PDFs, images, and videos play directly without forcing downloads.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedClassFilter}
+                  onChange={(e) => setSelectedClassFilter(e.target.value)}
+                  className="px-3 py-2 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+                >
+                  <option value="ALL">All Classes ({appState.classes.length})</option>
+                  {appState.classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={submissionsAsgnFilter}
+                  onChange={(e) => setSubmissionsAsgnFilter(e.target.value)}
+                  className="px-3 py-2 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+                >
+                  <option value="ALL">All Assignments</option>
+                  {appState.assignments.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setSubmissionsOnlyUngraded((v) => !v)}
+                  className={`px-3 py-2 text-xs font-medium rounded-md border transition-colors ${
+                    submissionsOnlyUngraded
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  Needs Grading ({needsReviewSubmissions.length})
+                </button>
+              </div>
+            </div>
+
+            {pendingConsensusSubmissions.length > 0 && (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  {pendingConsensusSubmissions.length} team draft(s) currently awaiting all teammates&apos; acceptance on Google Drive before unlocking for faculty review.
+                </span>
+                <span className="font-mono">
+                  {pendingConsensusSubmissions
+                    .map((s) => {
+                      const tm = s.teamId ? teamMap.get(s.teamId) : null;
+                      const sum = s.approvalSummary;
+                      return `${tm?.name || 'Team'} (${sum ? `${sum.approvedCount}/${sum.requiredCount}` : 'Pending'})`;
+                    })
+                    .join(' • ')}
+                </span>
+              </div>
+            )}
+
+            {filteredSubmissionsFeed.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-2">
+                <FileCheck2 className="w-8 h-8 text-slate-400 mx-auto" />
+                <div className="text-sm font-medium text-slate-800">
+                  No matching deliverable posts yet
+                </div>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  When a team&apos;s members all accept an uploaded assignment, its deliverable automatically unlocks here as an interactive post.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {filteredSubmissionsFeed.map((sub) => {
+                  const tm = sub.teamId ? teamMap.get(sub.teamId) : undefined;
+                  const cls = classMap.get(sub.classId);
+                  const asgn = assignmentMap.get(sub.assignmentId);
+                  const submitter = userMap.get(sub.submittedBy);
+                  const postComments = appState.adminComments.filter(
+                    (c) =>
+                      c.assignmentId === sub.assignmentId &&
+                      c.targetType === 'team' &&
+                      sub.teamId &&
+                      c.targetId === sub.teamId
+                  );
+                  return (
+                    <SubmissionPostCard
+                      key={sub.id}
+                      submission={sub}
+                      team={tm}
+                      classroom={cls}
+                      assignment={asgn}
+                      submitter={submitter}
+                      isGraded={isTeamAssignmentGraded(sub.teamId, sub.assignmentId)}
+                      comments={postComments}
+                      onOpenTeamProfile={(teamId) => {
+                        setSelectedTeamId(teamId);
+                        setTeacherView('team-profile');
+                      }}
+                      onEvaluateAssignment={(asgnId) => {
+                        setSelectedAssignmentId(asgnId);
+                        setTeacherView('evaluate');
+                      }}
+                      onPostAdminComment={handlePostAdminComment}
+                      onDeleteAdminComment={handleDeleteAdminComment}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : teacherView === 'assignments' ? (
           /* TEACHER: PER-CLASS ASSIGNMENTS & RUBRICS */
           <div className="space-y-5">
@@ -812,9 +1053,23 @@ export function App() {
                         <span>
                           {classTeams.length} Team(s) • {classStudents.length} Student(s) in {cls?.name}
                         </span>
-                        <span className="font-mono">
-                          Evaluation Progress: {fullyDoneCount}/{classStudents.length} Students Completed
-                        </span>
+                        <div className="flex flex-wrap items-center gap-3 font-mono">
+                          <span className="text-slate-700">
+                            Submitted:{' '}
+                            {
+                              new Set(
+                                approvedSubmissions
+                                  .filter((s) => s.assignmentId === asgn.id && s.teamId)
+                                  .map((s) => s.teamId)
+                              ).size
+                            }
+                            /{classTeams.length} Team(s)
+                          </span>
+                          <span>•</span>
+                          <span>
+                            Evaluation Progress: {fullyDoneCount}/{classStudents.length} Students Completed
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1023,7 +1278,7 @@ export function App() {
             </div>
 
             {/* Summary KPI Strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
                 <div className="text-xs font-medium text-slate-500">Active Classes</div>
                 <div className="text-2xl font-mono font-semibold text-slate-900 mt-1 tabular-nums">
@@ -1048,9 +1303,26 @@ export function App() {
                   {appState.assignments.length}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setTeacherView('submissions')}
+                className="col-span-2 lg:col-span-1 text-left bg-white hover:bg-slate-50 border border-slate-200 rounded-lg p-4 shadow-sm transition-colors"
+              >
+                <div className="text-xs font-medium text-slate-500 flex items-center justify-between gap-1">
+                  <span>Submissions Ready</span>
+                  {needsReviewSubmissions.length > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded">
+                      {needsReviewSubmissions.length} New
+                    </span>
+                  )}
+                </div>
+                <div className="text-2xl font-mono font-semibold text-slate-900 mt-1 tabular-nums">
+                  {approvedSubmissions.length}
+                </div>
+              </button>
             </div>
 
-            {/* Class Filter Bar */}
+            {/* Class & Submission Filter Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1094,9 +1366,38 @@ export function App() {
                   );
                 })}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTeamSubmissionFilter((cur) => (cur === 'NEEDS_REVIEW' ? 'ALL' : 'NEEDS_REVIEW'))
+                  }
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+                    teamSubmissionFilter === 'NEEDS_REVIEW'
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Needs Grading ({needsReviewSubmissions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTeamSubmissionFilter((cur) => (cur === 'SUBMITTED' ? 'ALL' : 'SUBMITTED'))
+                  }
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+                    teamSubmissionFilter === 'SUBMITTED'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Submitted Only
+                </button>
+              </div>
             </div>
 
-            {/* Primary Table: Admin immediately sees Team Name + Class Name */}
+            {/* Primary Table: Admin immediately sees Team Name, Class Name & Submission Status */}
             <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -1105,6 +1406,7 @@ export function App() {
                       <th className="px-5 py-3">Team Name</th>
                       <th className="px-5 py-3">Class Name</th>
                       <th className="px-5 py-3 text-center">Members</th>
+                      <th className="px-5 py-3 text-center">Submissions</th>
                       <th className="px-5 py-3 text-center">Class Assignments</th>
                       <th className="px-5 py-3 text-right">Cumulative Team Score (Sum)</th>
                       <th className="px-5 py-3 text-right">Faculty Profile</th>
@@ -1119,6 +1421,13 @@ export function App() {
                         members,
                         appState.assignments,
                         appState.evaluations
+                      );
+                      const teamApprovedSubs = approvedSubmissions.filter((s) => s.teamId === team.id);
+                      const teamPendingSubs = pendingConsensusSubmissions.filter(
+                        (s) => s.teamId === team.id
+                      );
+                      const hasUngradedSub = teamApprovedSubs.some(
+                        (s) => !isTeamAssignmentGraded(team.id, s.assignmentId)
                       );
 
                       return (
@@ -1146,6 +1455,35 @@ export function App() {
                           <td className="px-5 py-3.5 text-center font-mono text-xs text-slate-700 tabular-nums">
                             {members.length}
                           </td>
+                          <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                            {teamApprovedSubs.length > 0 ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border ${
+                                  hasUngradedSub
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {teamApprovedSubs.length} Submitted
+                                  {hasUngradedSub ? ' • New' : ''}
+                                </span>
+                              </span>
+                            ) : teamPendingSubs.length > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>
+                                  Draft{' '}
+                                  {teamPendingSubs[0].approvalSummary
+                                    ? `${teamPendingSubs[0].approvalSummary.approvedCount}/${teamPendingSubs[0].approvalSummary.requiredCount}`
+                                    : ''}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">Not submitted</span>
+                            )}
+                          </td>
                           <td className="px-5 py-3.5 text-center font-mono text-xs text-slate-700 tabular-nums">
                             {cumulative.fullyCompletedAssignments}/{cumulative.assignmentsCount} Graded
                           </td>
@@ -1157,7 +1495,7 @@ export function App() {
                           </td>
                           <td className="px-5 py-3.5 text-right whitespace-nowrap">
                             <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-950">
-                              <span>Open Profile</span>
+                              <span>{teamApprovedSubs.length > 0 ? 'View Post' : 'Open Profile'}</span>
                               <ChevronRight className="w-3.5 h-3.5" />
                             </span>
                           </td>
